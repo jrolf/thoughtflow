@@ -156,7 +156,8 @@ class AGENT:
         if self._governed():
             raise ValueError(
                 "allow/policy/budget/checkpoint need native tool calls, but this llm has no "
-                "usable chat() (LLM.chat supports the openai, openrouter and groq services). "
+                "usable chat() (LLM.chat supports the openai, openrouter, groq and ollama "
+                "services). "
                 "Use one of those or drop the governance options."
             )
         return False

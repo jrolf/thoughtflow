@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from thoughtflow import LLM, MEMORY, ChatError, ReplayLLM, ReplayMissError
+from thoughtflow.llm_chat import chat_endpoint
 
 TOOLS = [{
     "type": "function",
@@ -132,6 +133,33 @@ def provider():
 
 def make_llm(provider, **kwargs):
     return LLM("openai:test-model", key="k", base_url=provider.base_url, **kwargs)
+
+
+class TestOllamaChatEndpoint:
+    """Issue #76: Ollama uses the OpenAI-compatible chat path so AGENT can go native."""
+
+    def test_chat_endpoint_uses_ollama_v1_without_auth(self):
+        url, headers = chat_endpoint("ollama", "", {"ollama_url": "http://127.0.0.1:11434"})
+        assert url == "http://127.0.0.1:11434/v1/chat/completions"
+        assert "Authorization" not in headers
+
+    def test_ollama_chat_posts_openai_tool_transcript(self, provider):
+        host = provider.base_url.rsplit("/v1", 1)[0]
+        history = [
+            {"role": "user", "content": "go"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "read", "arguments": "{}"},
+                }],
+            },
+            {"role": "tool", "tool_call_id": "call_1", "content": "file text"},
+        ]
+        LLM("ollama:test-model", key="", ollama_url=host).chat(history, tools=TOOLS)
+        assert provider.bodies[0]["messages"] == history
 
 
 class TestNonStreaming:

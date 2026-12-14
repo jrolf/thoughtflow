@@ -888,7 +888,9 @@ class TestProtocolAutoUnsupportedService:
             model = "m"
 
             def chat(self, *args, **kwargs):
-                raise ValueError("LLM.chat supports the openai, openrouter and groq services")
+                raise ValueError(
+                    "LLM.chat supports the openai, openrouter, groq and ollama services"
+                )
 
             def call(self, msgs, params=None):
                 return ["plain text answer"]
@@ -897,14 +899,21 @@ class TestProtocolAutoUnsupportedService:
         assert memory.get_var("an_result") == "plain text answer"
 
     def test_governance_with_unsupported_service_is_rejected(self):
-        class OllamaLike:
-            service = "ollama"
+        class GeminiLike:
+            service = "gemini"
 
             def chat(self, *args, **kwargs):
                 raise ValueError("unsupported")
 
         with pytest.raises(ValueError):
-            AGENT(llm=OllamaLike(), policy={"x": "deny"})(user_memory())
+            AGENT(llm=GeminiLike(), policy={"x": "deny"})(user_memory())
+
+    def test_ollama_protocol_auto_uses_native(self):
+        """Issue #76: Ollama is a chat service, so auto selects llm.chat / _run_native."""
+        llm = ChatScript([final_msg("Done")])
+        llm.service = "ollama"
+        AGENT(llm=llm, name="ol", protocol="auto")(user_memory())
+        assert llm.requests  # chat() was used; text would call llm.call instead
 
 
 class TestPlanActAgentReplansPlaceholdersAndLabels:
