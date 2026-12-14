@@ -913,7 +913,7 @@ class TestProtocolAutoUnsupportedService:
         llm = ChatScript([final_msg("Done")])
         llm.service = "ollama"
         AGENT(llm=llm, name="ol", protocol="auto")(user_memory())
-        assert llm.requests  # chat() was used; text would call llm.call instead
+        assert llm.requests
 
 
 class TestPlanActAgentReplansPlaceholdersAndLabels:
