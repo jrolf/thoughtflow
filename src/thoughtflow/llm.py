@@ -769,7 +769,8 @@ class LLM:
         """
         if self.service not in CHAT_SERVICES:
             raise ValueError(
-                "LLM.chat supports the openai, openrouter and groq services, not '{}'.".format(self.service)
+                "LLM.chat supports the openai, openrouter, groq and ollama services, "
+                "not '{}'.".format(self.service)
             )
         merged = merge_call_params(self.default_params, params or {})
         self.last_params = dict(merged)

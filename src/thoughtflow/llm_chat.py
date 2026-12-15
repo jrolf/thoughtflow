@@ -50,8 +50,8 @@ prompt-processing delay), and the stream ends with a ``done`` event whose
 SCOPE
 -----
 Services that speak the OpenAI chat-completions dialect: ``openai`` (including
-any ``base_url`` such as a local MLX server), ``openrouter``, and ``groq``.
-Anthropic, Gemini and Ollama are not supported by ``chat`` yet. HTTP goes
+any ``base_url`` such as a local MLX server), ``openrouter``, ``ollama`` and ``groq``.
+Anthropic and Gemini are not supported by ``chat`` yet. HTTP goes
 through ``http.client`` (not ``urllib``) so a socket is in hand for abort; as a
 consequence environment proxy variables are not honored.
 
@@ -70,7 +70,7 @@ import urllib.parse
 from thoughtflow.llm_params import normalize_usage
 
 # Services whose request and response shapes this module understands.
-CHAT_SERVICES = frozenset({"openai", "openrouter", "groq"})
+CHAT_SERVICES = frozenset({"openai", "openrouter", "groq", "ollama"})
 
 # HTTP statuses worth retrying: timeouts, conflicts, rate limits, and any server error.
 RETRYABLE_STATUSES = frozenset({408, 409, 425, 429})
@@ -100,10 +100,11 @@ def chat_endpoint(service, api_key, transport):
     Return ``(url, headers)`` for an OpenAI-compatible chat-completions call.
 
     Args:
-        service (str): ``openai``, ``openrouter`` or ``groq``.
-        api_key (str): Bearer token.
+        service (str): ``openai``, ``openrouter``, ``groq``, or ``ollama``.
+        api_key (str): Bearer token (unused for local keyless ``ollama``).
         transport (dict): Transport params split out of the call params
-            (``base_url``, ``extra_headers``, ``referer``, ``title``).
+            (``base_url``, ``extra_headers``, ``referer``, ``title``,
+            ``ollama_url``).
 
     Raises:
         ValueError: For a service this module does not support.
@@ -123,9 +124,15 @@ def chat_endpoint(service, api_key, transport):
     elif service == "groq":
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers["User-Agent"] = "Groq/Python 0.9.0"
+    elif service == "ollama":
+        base_url = transport.get("ollama_url") or "http://localhost:11434"
+        url = base_url.rstrip("/") + "/v1/chat/completions"
+        if api_key in ("", "API_KEY", None):
+            headers.pop("Authorization", None)
     else:
         raise ValueError(
-            "LLM.chat supports the openai, openrouter and groq services, not '{}'.".format(service)
+            "LLM.chat supports the openai, openrouter, groq and ollama services, "
+            "not '{}'.".format(service)
         )
     extra_headers = transport.get("extra_headers")
     if extra_headers:
