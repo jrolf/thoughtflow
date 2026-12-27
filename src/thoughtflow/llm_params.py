@@ -222,9 +222,7 @@ def ollama_native_think(wire_params):
     """
     Translate ``reasoning_effort`` for Ollama's native ``/api/chat`` in place.
 
-    ``/api/chat`` ignores ``reasoning_effort`` and only turns thinking off for
-    ``think: false``, so ``"none"`` maps to that. Other levels are dropped and
-    the model keeps its default. An explicit ``think`` param wins.
+    ``/api/chat`` ignores ``reasoning_effort`` and only reads ``think``.
 
     Args:
         wire_params (dict): Mutable wire param dict.
@@ -233,7 +231,7 @@ def ollama_native_think(wire_params):
         dict: ``wire_params`` mutated in place.
     """
     effort = wire_params.pop("reasoning_effort", None)
-    if effort == "none":
-        wire_params.setdefault("think", False)
+    if effort is not None:
+        wire_params.setdefault("think", False if effort == "none" else effort)
     return wire_params
 

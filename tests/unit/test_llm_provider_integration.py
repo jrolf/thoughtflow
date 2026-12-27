@@ -102,13 +102,14 @@ class TestParamPipeline:
         payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
         assert payload["reasoning_effort"] == "low"
 
+    @pytest.mark.parametrize("effort, think", [("none", False), ("high", "high")])
     @patch("urllib.request.urlopen")
-    def test_ollama_native_call_maps_reasoning_effort_none_to_think_false(self, mock_urlopen):
+    def test_ollama_native_call_maps_reasoning_effort_to_think(self, mock_urlopen, effort, think):
         mock_urlopen.return_value = MockHTTPResponse({"message": {"content": "ok"}, "done": True})
-        llm = LLM(model_id="ollama:gemma4:12b", key="", reasoning_effort="none")
+        llm = LLM(model_id="ollama:gemma4:12b", key="", reasoning_effort=effort)
         llm.call([{"role": "user", "content": "hi"}])
         payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
-        assert payload["think"] is False
+        assert payload["think"] == think
         assert "reasoning_effort" not in payload
 
 
