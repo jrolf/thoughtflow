@@ -102,6 +102,15 @@ class TestParamPipeline:
         payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
         assert payload["reasoning_effort"] == "low"
 
+    @patch("urllib.request.urlopen")
+    def test_ollama_native_call_maps_reasoning_effort_none_to_think_false(self, mock_urlopen):
+        mock_urlopen.return_value = MockHTTPResponse({"message": {"content": "ok"}, "done": True})
+        llm = LLM(model_id="ollama:gemma4:12b", key="", reasoning_effort="none")
+        llm.call([{"role": "user", "content": "hi"}])
+        payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
+        assert payload["think"] is False
+        assert "reasoning_effort" not in payload
+
 
 class TestLastErrorAndUsage:
     """WP-P01 / WP-P22: error and usage visibility."""
