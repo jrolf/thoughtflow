@@ -66,6 +66,73 @@ def cosine_similarity(vec_a, vec_b):
     return score
 
 
+def _item_vector(item, idx, key):
+    """
+    Return the vector stored on one retrieval item.
+
+    The lookup order matches the original ``cosine_retrieve`` contract:
+    a callable key, a dict field name, ``embedding`` or ``vector``, a
+    ``(item, vector)`` pair, or the item itself.
+    """
+    if callable(key):
+        return key(item)
+    if isinstance(key, str) and isinstance(item, dict):
+        return item[key]
+    if isinstance(item, dict):
+        if "embedding" in item:
+            return item["embedding"]
+        if "vector" in item:
+            return item["vector"]
+        raise KeyError(
+            "Dict item at index {} has neither 'embedding' nor 'vector'; pass key=.".format(idx)
+        )
+    if isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], (list, tuple)):
+        return item[1]
+    return item
+
+
+def _cosine_scores_numpy(query_vec, vectors):
+    """
+    Score every vector against ``query_vec`` with NumPy, or return None.
+
+    Returns None when NumPy is missing, there are fewer than 64 vectors,
+    or the vectors cannot be stacked into a dense matrix of the query
+    width. A zero-norm query or row scores 0.0, matching ``cosine_similarity``.
+    """
+    if len(vectors) < 64:
+        return None
+    try:
+        import numpy
+    except ImportError:
+        return None
+    try:
+        matrix = numpy.asarray(vectors, dtype=float)
+        query = numpy.asarray(query_vec, dtype=float)
+    except (TypeError, ValueError):
+        return None
+    if matrix.ndim != 2 or query.ndim != 1 or matrix.shape[1] != query.shape[0]:
+        return None
+
+    query_norm = float(numpy.linalg.norm(query))
+    row_norms = numpy.linalg.norm(matrix, axis=1)
+    if query_norm == 0.0:
+        return [0.0] * len(vectors)
+
+    dots = matrix.dot(query)
+    scores = []
+    for index, row_norm in enumerate(row_norms.tolist()):
+        if row_norm == 0.0:
+            scores.append(0.0)
+            continue
+        score = float(dots[index]) / (query_norm * float(row_norm))
+        if score > 1.0:
+            score = 1.0
+        elif score < -1.0:
+            score = -1.0
+        scores.append(score)
+    return scores
+
+
 def cosine_retrieve(query_vec, items, key=None, top_k=5, min_score=None):
     """
     Rank and retrieve the top-K items closest to ``query_vec`` by cosine similarity.
@@ -87,6 +154,8 @@ def cosine_retrieve(query_vec, items, key=None, top_k=5, min_score=None):
     Returns:
         list[dict]: Ranked matches ``[{'score': float, 'index': int, 'item': Any}, ...]``
         ordered from highest score to lowest (ties broken by input index).
+        When NumPy is importable and there are at least 64 items, scores are
+        computed with one matrix multiply. NumPy is never required.
 
     Example:
         >>> docs = [{"text": "dogs", "embedding": [1.0, 0.0]}, {"text": "math", "embedding": [0.0, 1.0]}]
@@ -97,27 +166,18 @@ def cosine_retrieve(query_vec, items, key=None, top_k=5, min_score=None):
     if top_k <= 0:
         return []
 
+    items = list(items)
+    vectors = []
+    for idx, item in enumerate(items):
+        vectors.append(_item_vector(item, idx, key))
+
+    scores = _cosine_scores_numpy(query_vec, vectors)
     scored = []
     for idx, item in enumerate(items):
-        if callable(key):
-            vec = key(item)
-        elif isinstance(key, str) and isinstance(item, dict):
-            vec = item[key]
-        elif isinstance(item, dict):
-            if "embedding" in item:
-                vec = item["embedding"]
-            elif "vector" in item:
-                vec = item["vector"]
-            else:
-                raise KeyError(
-                    "Dict item at index {} has neither 'embedding' nor 'vector'; pass key=.".format(idx)
-                )
-        elif isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], (list, tuple)):
-            vec = item[1]
+        if scores is None:
+            sim = cosine_similarity(query_vec, vectors[idx])
         else:
-            vec = item
-
-        sim = cosine_similarity(query_vec, vec)
+            sim = scores[idx]
         if min_score is not None and sim < float(min_score):
             continue
         scored.append({"score": sim, "index": idx, "item": item})

@@ -851,6 +851,67 @@ def extract_balanced_json(text: str) -> Optional[str]:
     return None
 
 
+def extract_json(text, prefer="first"):
+    """
+    Return a balanced JSON object or array substring from text.
+
+    Unlike ``valid_extract``, this returns the raw substring, not a parsed
+    value. Call ``json.loads`` on the result when you need the object.
+    ``prefer="first"`` matches ``extract_balanced_json``. ``prefer="last"``
+    returns the last value that parses, preferring an outer object over one
+    nested inside it.
+
+    Args:
+        text (str): Raw text that may contain prose around JSON.
+        prefer (str): ``"first"`` or ``"last"``.
+
+    Returns:
+        str or None: The JSON substring, or None if none is found.
+
+    Raises:
+        ValueError: If ``prefer`` is not ``"first"`` or ``"last"``.
+
+    Example:
+        >>> import json
+        >>> extract_json('note {"a": 1} then {"b": 2}', prefer="last")
+        '{"b": 2}'
+        >>> json.loads(_)
+        {'b': 2}
+    """
+    if prefer == "first":
+        return extract_balanced_json(text)
+    if prefer != "last":
+        raise ValueError("prefer must be 'first' or 'last'")
+
+    starts = []
+    for index, char in enumerate(text):
+        if char == "{" or char == "[":
+            starts.append(index)
+
+    best = None
+    best_end = None
+    for start in reversed(starts):
+        open_ch = text[start]
+        close_ch = "}" if open_ch == "{" else "]"
+        slice_ = _balanced_slice(text[start:], open_ch, close_ch)
+        if slice_ is None:
+            continue
+        try:
+            json.loads(slice_)
+        except ValueError:
+            continue
+        end = start + len(slice_)
+        # Keep moving left while an earlier start covers this candidate.
+        if best is None or end >= best_end:
+            best = slice_
+            best_end = end
+        elif start + len(slice_) < best_end:
+            # An earlier candidate that ends before the current one is a
+            # separate earlier value, so the later value stays the answer.
+            break
+    return best
+
+
 def extract_raw_object(raw_text: str, parsing_rules: Mapping[str, Any]) -> Any:
     """
     Parse the first candidate segment without schema validation.

@@ -62,7 +62,7 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 | `chron.py`, `_cron_expr.py` | `CHRON` | Recurring job scheduler supporting 5-field cron, `@daily`-style aliases, intervals, serverless `tick()`, daemon threads, and atomic state persistence |
 | `chat.py` | `CHAT` | Interactive terminal/notebook turn loop skipping `internal=True` scratchpad messages |
 | `eval/` | `eval.Harness`, `eval.TestCase` | Deterministic evaluation harness with `strict=True` absorbed-error detection (see [`eval/README.md`](eval/README.md)) |
-| `_util.py` | `EventStamp`, `event_stamp`, `hashify`, `construct_prompt`, `construct_msgs`, `valid_extract`, `ValidExtractError`, `TemplateRenderError` | Base62 sortable stamps, template rendering, schema dialect (`oneOf`, pipe unions, `enum`), balanced JSON/literal extraction, and zlib object compression |
+| `_util.py` | `EventStamp`, `event_stamp`, `hashify`, `construct_prompt`, `construct_msgs`, `valid_extract`, `extract_json`, `ValidExtractError`, `TemplateRenderError` | Base62 sortable stamps, template rendering, schema dialect (`oneOf`, pipe unions, `enum`), balanced JSON/literal extraction, and zlib object compression |
 | `this.py` | `zen` | Prints *The Zen of ThoughtFlow* on `from thoughtflow import this` |
 
 ---
