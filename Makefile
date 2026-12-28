@@ -31,6 +31,8 @@ check: lint test
 # The only deselected tests are ones whose expectation was deliberately changed:
 #   test_unsupported_service_is_refused  chat() now supports the service it used
 #                                        as an example of an unsupported one.
+#                                        Applies to v0.3.2 and v0.3.3 only;
+#                                        v0.3.4 already uses nosuch:model.
 #   TestLLMConstructorOptions (v0.3.3)   0.3.3 made misnamed options raise; they
 #                                        warn again, as in 0.3.2 and earlier.
 LEGACY_UNSUPPORTED = --deselect tests/unit/test_llm_chat.py::TestNonStreaming::test_unsupported_service_is_refused
@@ -46,14 +48,16 @@ check-legacy:
 	@set -e; \
 	work="$$(mktemp -d)"; \
 	trap 'rm -rf "$$work"' EXIT; \
-	for tag in v0.3.2 v0.3.3; do \
+	for tag in v0.3.2 v0.3.3 v0.3.4; do \
 		echo "== $$tag tests against current src"; \
 		mkdir "$$work/$$tag"; \
 		git archive --output="$$work/$$tag.tar" $$tag tests examples pyproject.toml; \
 		tar -x -C "$$work/$$tag" -f "$$work/$$tag.tar"; \
 		extra=""; \
+		unsupported=""; \
+		if [ "$$tag" = "v0.3.2" ] || [ "$$tag" = "v0.3.3" ]; then unsupported="$(LEGACY_UNSUPPORTED)"; fi; \
 		if [ "$$tag" = "v0.3.3" ]; then extra="$(LEGACY_V033)"; fi; \
-		(cd "$$work/$$tag" && PYTHONPATH="$(CURDIR)/src" $(PYTHON) -m pytest tests/unit -q -p no:cacheprovider $(LEGACY_UNSUPPORTED) $$extra); \
+		(cd "$$work/$$tag" && PYTHONPATH="$(CURDIR)/src" $(PYTHON) -m pytest tests/unit -q -p no:cacheprovider $$unsupported $$extra); \
 	done
 
 docs-serve:

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Golden tests pin the default `AGENT` and `TOOL` behavior, and `make check-legacy` also runs the v0.3.4 unit tests.
+
 ### Changed
 - Merged the finish-reason work from @uhhgxg in #143. The native loop keeps the 0.3.4 contract: finish-reason handling stays off unless `max_length_retries` is set (issue #103).
 
