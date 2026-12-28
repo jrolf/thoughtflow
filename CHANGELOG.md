@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-27
+
 ### Added
 - `MEMORY.to_dict()` and `MEMORY.from_dict()` export and rebuild a memory as a plain dict. `to_json` and `from_json` keep their current behavior, and `slim` and `keep_recent_turns` work on `to_dict` too (issue #111).
 - `extract_json(text, prefer="first")` is a public helper that returns a JSON object or array substring from surrounding text. `prefer="last"` returns the final value. `cosine_retrieve` and `cosine_similarity` are exported from `thoughtflow` (issue #114).
@@ -324,7 +326,8 @@ grown from MEMORY itself, with zero new concepts.
 ---
 
 <!-- Release links -->
-[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jrolf/thoughtflow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jrolf/thoughtflow/compare/v0.2.5...v0.3.0
