@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `MEMORY.to_dict()` and `MEMORY.from_dict()` export and rebuild a memory as a plain dict. `to_json` and `from_json` keep their current behavior, and `slim` and `keep_recent_turns` work on `to_dict` too (issue #111).
+
 ### Changed
 - `LLM(..., default_params={...})` now sets constructor defaults, the same as passing those names as keywords. Explicit keywords win on conflict. **Upgrade note:** `timeout=`, `api_key=`, `max_retries=`, and `retries=` used to run with the setting ignored or sent to the provider, and now raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option (issue #87).
 

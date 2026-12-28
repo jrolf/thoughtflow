@@ -2057,3 +2057,57 @@ class TestToolPairBoundaries:
         loaded.load(json_file)
         assert loaded.get_var('from_a') == 'alpha'
         assert loaded.get_var('from_b') == 'beta'
+
+
+class TestMemoryDictExport:
+    """Issue #111: MEMORY.to_dict and from_dict round-trip without a second parse."""
+
+    def _sample(self):
+        memory = MEMORY()
+        memory.add_msg('user', 'hello')
+        memory.set_var('keep', 'yes')
+        memory.set_var('gone', 'soon')
+        memory.del_var('gone')
+        memory.set_obj('x' * 2000, name='blob')
+        memory.suspend('wait', pending={'x': 1})
+        memory.add_log('note')
+        return memory
+
+    def test_round_trip_messages_vars_objects_and_suspension(self):
+        memory = self._sample()
+        restored = MEMORY.from_dict(memory.to_dict())
+        assert restored.get_msgs()[0]['content'] == 'hello'
+        assert restored.get_var('keep') == 'yes'
+        assert restored.get_var('gone') is None
+        assert restored.get_var('blob') == 'x' * 2000
+        assert restored.is_suspended()
+        assert restored.get_suspension()['pending'] == {'x': 1}
+
+    def test_to_dict_is_json_safe_and_matches_to_json(self):
+        memory = self._sample()
+        exported = memory.to_dict()
+        assert json.loads(json.dumps(exported)) == exported
+        assert json.loads(memory.to_json()) == memory.to_dict()
+        assert json.loads(memory.to_json(slim=True)) == memory.to_dict(slim=True)
+        assert json.loads(memory.to_json(keep_recent_turns=1)) == memory.to_dict(keep_recent_turns=1)
+
+    def test_snapshot_and_load_are_independent(self):
+        memory = self._sample()
+        snapshot = memory.to_dict()
+        memory.add_msg('user', 'later')
+        assert snapshot['events'] != memory.to_dict()['events']
+
+        loaded = MEMORY.from_dict(snapshot)
+        snapshot['id'] = 'changed'
+        assert loaded.id != 'changed'
+
+    def test_from_json_accepts_a_dict(self):
+        memory = self._sample()
+        restored = MEMORY.from_json(memory.to_dict())
+        assert restored.get_var('keep') == 'yes'
+
+    def test_to_json_file_output_is_unchanged(self, tmp_path):
+        memory = self._sample()
+        path = tmp_path / 'state.json'
+        memory.to_json(path)
+        assert path.read_text(encoding='utf-8') == memory.to_json()
