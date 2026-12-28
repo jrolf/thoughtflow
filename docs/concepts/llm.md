@@ -132,6 +132,24 @@ By default, `LLM.call()` never prints HTTP errors to stdout and never falls back
 
 ---
 
+### Raising on failure (opt-in)
+
+By default a failed `call()` returns `[]` and sets `last_error`. That default does not change. Ask for exceptions when you want them:
+
+```python
+from thoughtflow import LLM, LLMError
+
+llm = LLM("openai:gpt-4o", key="sk-...", raise_errors=True)
+try:
+    llm.call(messages)
+except LLMError as exc:
+    print(exc.kind, exc.status, exc.retry_after)
+```
+
+`LLMError` is another name for `ChatError`, which `chat()` has always raised. `kind` is `auth`, `rate_limit`, `timeout`, `server`, `bad_request`, `network`, `aborted`, or `None`. `retry_after` is the numeric `Retry-After` header when the server sent one. A streamed call raises where the stream would have ended. `THOUGHT` and `DECIDE` handle a raising client the same way they handle a quiet one, and `THOUGHT` adds `error_kind` to `{name}_outcome`.
+
+An `LLM` can also be called like a function: `llm(messages)` is `llm.call(messages)`.
+
 ## Structured Chat (`LLM.chat`)
 
 While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai`, `openrouter`, and `groq` with any `base_url`, plus `ollama`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
@@ -257,6 +275,12 @@ replay_llm = LLM.replay(MEMORY.from_json("session.json"))
 This is the foundation of deterministic testing in ThoughtFlow. Provider prompt caching and replay are orthogonal — see [Deterministic Replay](replay.md).
 
 ---
+
+`LLM.cassette` does both in one call, recording when the file is missing and replaying when it exists:
+
+```python
+llm = LLM.cassette("tests/cassettes/hello.json", model_id="openai:gpt-4o", key="sk-...")
+```
 
 ## Design Philosophy
 

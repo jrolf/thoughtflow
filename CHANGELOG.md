@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `AGENT(max_length_retries=...)` and `tool_loop(max_length_retries=...)` turn on finish-reason handling in the native loop. With any integer, 0 included, tool calls from a reply cut off at the output limit, or blocked by a content filter, are answered with an error and are not run; a cut-off text reply keeps its partial text in `{name}_result` with status `length`; and the model is asked again up to that many times. Without it the loop behaves as in 0.3.3 (issue #103).
+- `LLM(raise_errors=True)` makes `call()` raise a `ChatError`, also exported as `LLMError`, in place of returning an empty result. Off by default (issue #88).
+- `ChatError` carries `kind` and `retry_after` (issue #88).
+- An `LLM` instance is callable: `llm(msgs)` (issue #122).
+- `LLM.cassette(path, model_id=..., key=...)` works without a `live=` factory (issue #125).
 - Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
 - `make check-legacy` runs the unit tests of released versions against the current source.
 

@@ -51,12 +51,15 @@ from thoughtflow.llm_chat import (
     build_chat_payload,
     build_message,
     chat_endpoint,
+    error_kind,
     feed_stream_chunk,
     finish_stream_state,
+    is_retryable_status,
     iter_stream_chunks,
     message_to_events,
     new_stream_state,
     open_chat_request,
+    parse_retry_after,
     read_chat_response,
     shutdown_connection,
 )
@@ -221,7 +224,10 @@ class LLM:
 
                 Reserved client options, never stored in ``default_params`` and
                 never sent on the wire: ``request_timeout`` (default 120),
-                ``on_usage``, ``record``, ``allow_reasoning_fallback``.
+                ``on_usage``, ``record``, ``allow_reasoning_fallback``, and
+                ``raise_errors``. With ``raise_errors=True``, ``call`` raises a
+                ``ChatError`` (also named ``LLMError``) for a failed request in
+                place of returning an empty result. Default False.
 
                 Transport options, kept out of the JSON body: ``base_url``
                 (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
@@ -280,6 +286,11 @@ class LLM:
             for name, value in defaults.items():
                 kwargs.setdefault(name, value)
 
+        # Popped after the merge so default_params= can carry it too
+        self.raise_errors = bool(kwargs.pop('raise_errors', False))
+        # The latest failure on each thread, for call() to raise when asked to
+        self._local = threading.local()
+
         # Catch a short list of misspellings. Validating every model parameter
         # would break whenever a provider adds a new one.
         for name, right in LLM_MISNAMED_OPTIONS.items():
@@ -304,8 +315,15 @@ class LLM:
             if v is not None:
                 self.default_params[k] = v
 
-        # Make the object directly callable
-        self.__call__ = self.call
+    def __call__(self, *args, **kwargs):
+        """
+        Call the instance as a function; the same arguments as ``call``.
+
+        Example:
+            >>> llm([{"role": "user", "content": "Hello"}])
+            ['Hi there!']
+        """
+        return self.call(*args, **kwargs)
 
     @property
     def usage(self):
@@ -478,6 +496,8 @@ class LLM:
             path (str or os.PathLike): JSON file path storing the recorded MEMORY.
             live (LLM or callable, optional): Live ``LLM`` instance or zero-arg
                 factory ``() -> LLM`` invoked only when ``path`` is missing.
+                May be left out when ``model_id`` is given; a plain ``LLM`` is
+                then built from ``model_id`` and ``**kwargs``.
             on_miss: Passed to ``LLM.replay`` when replaying (default ``'raise'``).
             model_id (str, optional): Passed to ``LLM.replay`` when multi-model.
             **kwargs: Optional parameter overrides passed to ``LLM.replay``.
@@ -500,19 +520,31 @@ class LLM:
 
         target = os.fspath(path)
         if os.path.isfile(target):
+            if live is None:
+                # The short form passes credentials for recording; replay needs
+                # none, and ReplayLLM supplies its own placeholder key
+                kwargs.pop("key", None)
+                kwargs.pop("secret", None)
             recorded = MEMORY.from_json(target)
             replayer = cls.replay(recorded, on_miss=on_miss, model_id=model_id, **kwargs)
             replayer.cassette_path = target
             replayer.cassette_mode = "replay"
             return replayer
 
+        if live is None and model_id is not None:
+            # LLM, not cls: provider subclasses take other constructor arguments
+            live = LLM(model_id, **kwargs)
         if live is None:
             raise ValueError(
                 "Cassette file {!r} does not exist and no 'live' LLM or factory was provided.".format(
                     target
                 )
             )
-        client = live() if callable(live) else live
+        # An LLM instance is callable too, so it must not be mistaken for a factory
+        if isinstance(live, LLM) or not callable(live):
+            client = live
+        else:
+            client = live()
         if not isinstance(client, LLM):
             raise TypeError(
                 "'live' must be an LLM instance or a callable returning an LLM, got {}.".format(
@@ -841,8 +873,11 @@ class LLM:
         if recording:
             key, request = self._request_signature(msg_list, merged, output_schema)
 
+        self._local.failure = None
         if stream:
             gen = self._stream(msg_list, wire_params, transport, output_schema)
+            if self.raise_errors:
+                gen = self._raise_after_stream(gen)
             if recording:
                 return self._record_stream(gen, key, request)
             return gen
@@ -867,9 +902,31 @@ class LLM:
         else:
             raise ValueError("Unsupported service '{}'.".format(self.service))
 
+        # Raised here, after the provider method, so one that tries a second key
+        # or endpoint has had its chance to succeed
+        if self.raise_errors:
+            self._raise_failure()
+
         if recording:
             self._record_exchange(key, request, choices)
         return choices
+
+    def _note_failure(self, message, **details):
+        """Keep this thread's latest ``call()`` failure as a ``ChatError``."""
+        self._local.failure = ChatError(message, **details)
+
+    def _raise_failure(self):
+        """Raise the failure noted by the request just made, when there was one."""
+        failure = getattr(self._local, "failure", None)
+        if failure is not None:
+            self._local.failure = None
+            raise failure
+
+    def _raise_after_stream(self, gen):
+        """Pass a text stream through, then raise if the request failed."""
+        for chunk in gen:
+            yield chunk
+        self._raise_failure()
 
     # ------------------------------------------------------------------
     # Structured chat (see thoughtflow/llm_chat.py for the full contract)
@@ -994,7 +1051,8 @@ class LLM:
             if cancel is not None and cancel.is_set():
                 return build_message(self.service, self.model, "", "", [], "aborted", None)
             self.last_error = str(exc)[:500]
-            raise ChatError("Network error: {}".format(exc), retryable=True)
+            raise ChatError(
+                "Network error: {}".format(exc), retryable=True, kind=error_kind(None, exc))
         except ChatError as exc:
             self.last_error = str(exc)[:500]
             raise
@@ -1029,7 +1087,8 @@ class LLM:
                 aborted = True
             else:
                 self.last_error = str(exc)[:500]
-                raise ChatError("Network error: {}".format(exc), retryable=True)
+                raise ChatError(
+                    "Network error: {}".format(exc), retryable=True, kind=error_kind(None, exc))
         except ChatError as exc:
             self.last_error = str(exc)[:500]
             raise
@@ -1443,6 +1502,8 @@ class LLM:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers)
 
+        self._local.failure = None
+
         # Clear any error left by an earlier call so callers such as THOUGHT
         # never blame this stream for a previous failure.
         self.last_error = None
@@ -1456,9 +1517,11 @@ class LLM:
             # The body holds the provider's reason; str(e) is only the status line
             error_msg = e.read().decode("utf-8", errors="replace")
             self.last_error = (error_msg or "HTTP {}".format(e.code))[:500]
+            self._note_http_failure(e, error_msg)
             return
         except Exception as e:
             self.last_error = str(e)[:500]
+            self._note_transport_failure(e)
             return
 
         # Parse the SSE / NDJSON stream
@@ -1475,6 +1538,7 @@ class LLM:
                     # A 200 response can still fail partway through the stream
                     if chunk.get("error"):
                         self.last_error = str(chunk["error"])[:500]
+                        self._note_provider_failure(chunk["error"])
                         break
                     content = chunk.get("message", {}).get("content", "")
                     if content:
@@ -1499,6 +1563,7 @@ class LLM:
                         continue
                     if chunk.get("error"):
                         self.last_error = str(chunk["error"])[:500]
+                        self._note_provider_failure(chunk["error"])
                         break
                     choice0 = chunk.get("choices", [{}])[0] if chunk.get("choices") else {}
                     if choice0.get("finish_reason"):
@@ -1544,6 +1609,7 @@ class LLM:
         Updates last_error and last_usage on every call. Invokes on_usage
         when configured and the response includes a usage block.
         """
+        self._local.failure = None
         try:
             req = urllib.request.Request(url, data=data, headers=headers)
             open_kwargs = {}
@@ -1556,12 +1622,19 @@ class LLM:
                 except json.JSONDecodeError:
                     self.last_error = "Non-JSON response"
                     self.last_usage = None
+                    self._note_failure(
+                        "Non-JSON response: {}".format(response_data[:200]),
+                        body=response_data[:2000],
+                    )
                     return {"error": "Non-JSON response", "response_data": response_data}
 
                 if isinstance(parsed, dict) and "error" in parsed:
                     err = parsed["error"]
                     self.last_error = str(err)[:500]
                     self.last_usage = None
+                    # Some servers send "error": null on success
+                    if err:
+                        self._note_provider_failure(err)
                     return parsed
 
                 self.last_error = None
@@ -1575,6 +1648,7 @@ class LLM:
             error_msg = e.read().decode("utf-8", errors="replace")
             self.last_error = (error_msg or "HTTP {}".format(e.code))[:500]
             self.last_usage = None
+            self._note_http_failure(e, error_msg)
             try:
                 return {"error": json.loads(error_msg) if error_msg else "Unknown HTTP error"}
             except json.JSONDecodeError:
@@ -1582,7 +1656,37 @@ class LLM:
         except Exception as e:
             self.last_error = str(e)[:500]
             self.last_usage = None
+            self._note_transport_failure(e)
             return {"error": str(e)}
+
+    def _note_provider_failure(self, error):
+        """Note an error object returned inside a successful HTTP response."""
+        self._note_failure(
+            "Provider error: {}".format(str(error)[:300]),
+            body=str(error)[:2000],
+            retryable=True,
+        )
+
+    def _note_http_failure(self, exc, body):
+        """Note an ``HTTPError`` whose response body is ``body``."""
+        headers = getattr(exc, "headers", None)
+        retry_after = parse_retry_after(headers.get("Retry-After")) if headers else None
+        self._note_failure(
+            "HTTP {}: {}".format(exc.code, body[:300]),
+            status=exc.code,
+            body=body[:2000],
+            retryable=is_retryable_status(exc.code),
+            retry_after=retry_after,
+        )
+
+    def _note_transport_failure(self, exc):
+        """Note a request that got no HTTP response at all."""
+        kind = error_kind(None, exc)
+        self._note_failure(
+            "Network error: {}".format(exc),
+            retryable=kind in ("network", "timeout"),
+            kind=kind,
+        )
 
 
 class ReplayLLM(LLM):

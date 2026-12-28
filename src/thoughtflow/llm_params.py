@@ -22,6 +22,7 @@ LLM_RESERVED_KEYS = frozenset({
     "request_timeout",
     "on_usage",
     "allow_reasoning_fallback",
+    "raise_errors",
 })
 
 # Names that look like client options but are not LLM constructor arguments.
