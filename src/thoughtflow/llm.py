@@ -36,6 +36,9 @@ from thoughtflow.llm_params import (
     merge_call_params,
     split_call_params,
     normalize_usage,
+    standard_usage,
+    check_prices,
+    price_usage,
     normalize_reasoning_params,
     ollama_native_think,
     build_gemini_generation_config,
@@ -67,6 +70,7 @@ from thoughtflow.llm_chat import (
     shutdown_connection,
     watched_lines,
 )
+from thoughtflow.tokens import prompt_chars
 from thoughtflow.llm_resilience import (
     check_seconds,
     find_rejected_param,
@@ -127,6 +131,42 @@ def _accumulate_usage_into(ledger, usage_record):
     ledger["reasoning_tokens"] += reasoning
     ledger["cached_tokens"] += cached
     ledger["cost"] = round(ledger["cost"] + cost, 10)
+
+
+class UsageLedger:
+    """
+    A running total of usage that several ``LLM`` instances can share.
+
+    Pass the same ledger as ``ledger=`` to each client. ``llm.usage`` still
+    counts per instance, and ``llm.reset_usage()`` leaves the ledger alone.
+
+    Example:
+        >>> ledger = UsageLedger()
+        >>> writer = LLM("openai:gpt-4o", key="sk-...", ledger=ledger)
+        >>> critic = LLM("anthropic:claude-sonnet-4-5", key="sk-ant-...", ledger=ledger)
+        >>> ledger.snapshot()["calls"]
+        0
+    """
+
+    def __init__(self):
+        """Start from zero."""
+        self._lock = threading.Lock()
+        self._totals = _empty_usage_ledger()
+
+    def add(self, record):
+        """Add one usage record; None and empty records are ignored."""
+        with self._lock:
+            _accumulate_usage_into(self._totals, record)
+
+    def snapshot(self):
+        """Return a copy of the totals, with the same keys as ``llm.usage``."""
+        with self._lock:
+            return dict(self._totals)
+
+    def reset(self):
+        """Zero the totals."""
+        with self._lock:
+            self._totals = _empty_usage_ledger()
 
 
 def _atomic_write_json_memory(memory, path):
@@ -247,6 +287,11 @@ class LLM:
                 ``on_rejected_param="strip_once"`` (drop a parameter the
                 provider rejects by name and send once more).
 
+                Accounting options, all off by default: ``prices`` (cost per
+                million tokens, used when the provider reports none),
+                ``ledger`` (a ``UsageLedger`` shared across clients), and
+                ``calibrator`` (a ``TokenCalibrator`` to train).
+
                 Transport options, kept out of the JSON body: ``base_url``
                 (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
                 ``referer``, ``title``, ``ollama_url``.
@@ -314,6 +359,11 @@ class LLM:
         if self.on_rejected_param not in (None, "strip_once"):
             raise ValueError("on_rejected_param must be None or 'strip_once'")
         self._rejected_params = set()
+        self.prices = check_prices(kwargs.pop('prices', None))
+        self.ledger = kwargs.pop('ledger', None)
+        self.calibrator = kwargs.pop('calibrator', None)
+        if self.prices:
+            self._usage["unpriced_calls"] = 0
 
         # Catch a short list of misspellings. Validating every model parameter
         # would break whenever a provider adds a new one.
@@ -378,7 +428,40 @@ class LLM:
         """
         with self._usage_lock:
             self._usage = _empty_usage_ledger()
+            if self.prices:
+                self._usage["unpriced_calls"] = 0
         return self
+
+    def _take_usage(self, record):
+        """
+        Account for one successful reply: totals, ledger, and callbacks.
+
+        Args:
+            record (dict or None): Normalized usage, or None when the provider
+                sent none. With ``prices`` set, a record lacking a cost gets one.
+        """
+        if self.prices:
+            if not record:
+                with self._usage_lock:
+                    self._usage["unpriced_calls"] += 1
+            elif record.get("cost") is None:
+                record["cost"] = price_usage(record, self.prices)
+        self.last_usage = record
+        self._accumulate_usage(record)
+        if not record:
+            return
+        if self.ledger is not None:
+            self.ledger.add(record)
+        if self.calibrator is not None:
+            chars = getattr(self._local, "prompt_chars", None)
+            self.calibrator.observe(self.model, chars, standard_usage(record)["prompt_tokens"])
+        if self.on_usage and callable(self.on_usage):
+            self.on_usage(record)
+
+    def _note_prompt_size(self, messages, tools=None):
+        """Remember how much text this thread is sending, for the calibrator."""
+        if self.calibrator is not None:
+            self._local.prompt_chars = prompt_chars(messages, tools)
 
     def _accumulate_usage(self, usage_record):
         """Thread-safely fold one call's normalized usage into ``self._usage``."""
@@ -899,6 +982,7 @@ class LLM:
 
         self._local.failure = None
         self._drop_rejected(wire_params)
+        self._note_prompt_size(msg_list)
         if stream:
             if self.retry or self.on_rejected_param or self.deadline_s or self.stall_s:
                 gen = self._resilient_stream(msg_list, wire_params, transport, output_schema)
@@ -1102,6 +1186,7 @@ class LLM:
 
         url, headers = chat_endpoint(self.service, self.api_key, transport)
         self._drop_rejected(wire_params)
+        self._note_prompt_size(messages, tools)
         streaming = stream or on_event is not None
         deadline = self._new_deadline()
 
@@ -1205,11 +1290,8 @@ class LLM:
     def _note_chat_message(self, message):
         """Update ``last_error``, ``last_usage``, ``usage``, ``last_finish_reason`` and fire ``on_usage``."""
         self.last_error = None
-        self.last_usage = message.get("usage")
         self.last_finish_reason = message.get("finish_reason")
-        self._accumulate_usage(self.last_usage)
-        if self.on_usage and callable(self.on_usage) and self.last_usage:
-            self.on_usage(self.last_usage)
+        self._take_usage(message.get("usage"))
 
     def _chat_once(self, url, headers, body, cancel, watch=None):
         """One non-streaming chat request. Returns the message dict."""
@@ -1829,10 +1911,7 @@ class LLM:
                     return parsed
 
                 self.last_error = None
-                self.last_usage = normalize_usage(parsed, self.service, self.model)
-                self._accumulate_usage(self.last_usage)
-                if self.on_usage and callable(self.on_usage) and self.last_usage:
-                    self.on_usage(self.last_usage)
+                self._take_usage(normalize_usage(parsed, self.service, self.model))
                 return parsed
 
         except urllib.error.HTTPError as e:
@@ -2068,10 +2147,7 @@ class ReplayLLM(LLM):
         replayed_usage = copy.deepcopy(usages_for_key[idx]) if idx < len(usages_for_key) else None
         self.last_error = None
         self.last_finish_reason = "stop"
-        self.last_usage = replayed_usage
-        self._accumulate_usage(replayed_usage)
-        if self.on_usage and callable(self.on_usage) and replayed_usage:
-            self.on_usage(replayed_usage)
+        self._take_usage(replayed_usage)
         if self._record_memory is not None:
             self._record_exchange(key, _request, choices)
 
