@@ -63,6 +63,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import socket
 import threading
 import urllib.parse
@@ -76,6 +77,85 @@ CHAT_SERVICES = frozenset({"openai", "openrouter", "groq", "ollama"})
 RETRYABLE_STATUSES = frozenset({408, 409, 425, 429})
 
 
+def error_kind(status, exc=None):
+    """
+    Name the kind of failure behind an HTTP status or a transport exception.
+
+    Args:
+        status (int, str or None): HTTP status, ``"aborted"``, or None.
+        exc (Exception, optional): The transport exception, when there was no
+            HTTP status.
+
+    Returns:
+        str or None: ``auth``, ``rate_limit``, ``timeout``, ``server``,
+        ``bad_request``, ``aborted``, ``network``, or None when unknown.
+
+    Example:
+        >>> error_kind(429)
+        'rate_limit'
+        >>> error_kind(None, ConnectionRefusedError())
+        'network'
+    """
+    if status == "aborted":
+        return "aborted"
+    if isinstance(status, int):
+        if status in (401, 403):
+            return "auth"
+        if status == 429:
+            return "rate_limit"
+        if status == 408:
+            return "timeout"
+        if status >= 500:
+            return "server"
+        if status >= 400:
+            return "bad_request"
+        return None
+
+    # urllib wraps the real cause, such as a socket timeout, in ``reason``
+    cause = getattr(exc, "reason", None)
+    if not isinstance(cause, BaseException):
+        cause = exc
+    if isinstance(cause, (socket.timeout, TimeoutError)):
+        return "timeout"
+    if isinstance(cause, (OSError, http.client.HTTPException)):
+        return "network"
+    return None
+
+
+def is_retryable_status(status):
+    """
+    Report whether an HTTP status is worth trying again.
+
+    Example:
+        >>> is_retryable_status(503), is_retryable_status(400)
+        (True, False)
+    """
+    return status in RETRYABLE_STATUSES or status >= 500
+
+
+def parse_retry_after(value):
+    """
+    Read a numeric ``Retry-After`` header.
+
+    Args:
+        value (str or None): Header value. HTTP dates are not interpreted.
+
+    Returns:
+        float or None: Seconds to wait, when the header is a usable number.
+
+    Example:
+        >>> parse_retry_after("2"), parse_retry_after("soon")
+        (2.0, None)
+    """
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
 class ChatError(Exception):
     """
     A failed chat request.
@@ -85,14 +165,23 @@ class ChatError(Exception):
         body (str): Response body text (truncated), when there was one.
         retryable (bool): True for rate limits, server errors, and network
             failures; False for client errors such as a bad request.
+        kind (str or None): What went wrong; see ``error_kind``.
+        retry_after (float or None): Seconds the server asked us to wait.
     """
 
-    def __init__(self, message, status=None, body="", retryable=False):
-        """Initialize a ChatError with optional HTTP status, body preview, and retryable flag."""
+    def __init__(self, message, status=None, body="", retryable=False, kind=None, retry_after=None):
+        """Initialize a ChatError; ``kind`` follows from ``status`` when not given."""
         super().__init__(message)
         self.status = status
         self.body = body
         self.retryable = retryable
+        self.kind = kind or error_kind(status)
+        self.retry_after = retry_after
+
+
+# The same class under a name that does not suggest ``chat()`` only, since
+# ``call()`` raises it too when ``LLM(raise_errors=True)``.
+LLMError = ChatError
 
 
 def chat_endpoint(service, api_key, transport):
@@ -218,16 +307,20 @@ def open_chat_request(url, headers, body, timeout, cancel):
         shutdown_connection(connection)
         if cancel is not None and cancel.is_set():
             raise ChatError("aborted", status="aborted")
-        raise ChatError("Network error: {}".format(exc), retryable=True)
+        raise ChatError(
+            "Network error: {}".format(exc), retryable=True, kind=error_kind(None, exc))
 
     if response.status >= 400:
         body_text = response.read().decode("utf-8", errors="replace")[:2000]
         finished.set()
         shutdown_connection(connection)
-        retryable = response.status in RETRYABLE_STATUSES or response.status >= 500
+        # A substitute connection class may offer no headers at all
+        get_header = getattr(response, "getheader", None)
+        retry_after = parse_retry_after(get_header("Retry-After")) if get_header else None
         raise ChatError(
             "HTTP {}: {}".format(response.status, body_text[:300]),
-            status=response.status, body=body_text, retryable=retryable,
+            status=response.status, body=body_text,
+            retryable=is_retryable_status(response.status), retry_after=retry_after,
         )
     return connection, response, finished
 

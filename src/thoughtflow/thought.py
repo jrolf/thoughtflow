@@ -686,6 +686,9 @@ class THOUGHT:
             usage=self._last_call_usage,
             validation_messages=self._validation_messages,
         )
+        # Known only for an llm built with raise_errors, so no new key otherwise
+        if failed and getattr(self, "_error_kind", None):
+            outcome["error_kind"] = self._error_kind
         self.last_outcome = outcome
 
         execution_event = {
@@ -833,6 +836,7 @@ class THOUGHT:
         self._pending_schema_error = None
         self._failure_attempts = []
         self._schema_fallback_active = False
+        self._error_kind = None
         had_schema_rejection = False
         first_failed_keys = None
 
@@ -1684,9 +1688,12 @@ class THOUGHT:
                 stream_kwargs = {"stream": True}
                 if active_schema is not None:
                     stream_kwargs["output_schema"] = active_schema
-                for chunk in self.llm.call(effective_msgs, llm_kwargs, **stream_kwargs):
-                    chunks.append(chunk)
-                    on_token(chunk)
+                try:
+                    for chunk in self.llm.call(effective_msgs, llm_kwargs, **stream_kwargs):
+                        chunks.append(chunk)
+                        on_token(chunk)
+                except ChatError as exc:
+                    self._absorb_llm_error(exc)
                 return "".join(chunks)
             except TypeError:
                 # LLM.call() does not accept stream= or output_schema= — fall through
@@ -1698,13 +1705,13 @@ class THOUGHT:
         if hasattr(self.llm, "call") and callable(getattr(self.llm, "call", None)):
             if active_schema is not None:
                 try:
-                    response = self.llm.call(
+                    response = self._call_llm(
                         effective_msgs, llm_kwargs, output_schema=active_schema
                     )
                 except TypeError:
                     self._schema_fallback_active = True
                     fallback_msgs = self._msgs_with_schema_prompt(msgs, self.output_schema)
-                    response = self.llm.call(fallback_msgs, llm_kwargs)
+                    response = self._call_llm(fallback_msgs, llm_kwargs)
                 else:
                     empty_reply = (
                         response is None
@@ -1719,9 +1726,9 @@ class THOUGHT:
                             pass
                         self._schema_fallback_active = True
                         fallback_msgs = self._msgs_with_schema_prompt(msgs, self.output_schema)
-                        response = self.llm.call(fallback_msgs, llm_kwargs)
+                        response = self._call_llm(fallback_msgs, llm_kwargs)
             else:
-                response = self.llm.call(effective_msgs, llm_kwargs)
+                response = self._call_llm(effective_msgs, llm_kwargs)
         elif hasattr(self.llm, "chat") and callable(getattr(self.llm, "chat", None)):
             response = self.llm.chat(effective_msgs, **llm_kwargs)
         else:
@@ -1736,6 +1743,34 @@ class THOUGHT:
             return response["content"]
 
         return response
+
+    def _call_llm(self, msgs, llm_kwargs, **extra):
+        """
+        Run ``self.llm.call``, treating a raised failure like a returned one.
+
+        An llm built with ``raise_errors=True`` raises where it would otherwise
+        return nothing. Turning that back into an empty reply keeps schema
+        fallback, retries, and backoff identical for both kinds of client.
+
+        Returns:
+            list or object: The reply from ``call``, or ``[]`` after a failure.
+        """
+        try:
+            return self.llm.call(msgs, llm_kwargs, **extra)
+        except ChatError as exc:
+            self._absorb_llm_error(exc)
+            return []
+
+    def _absorb_llm_error(self, exc):
+        """
+        Remember the kind of an opted-in LLM failure, or re-raise any other.
+
+        Args:
+            exc (ChatError): The error raised by ``self.llm.call``.
+        """
+        if getattr(self.llm, "raise_errors", False) is not True:
+            raise exc
+        self._error_kind = exc.kind
 
     def parse_response(self, response):
         """

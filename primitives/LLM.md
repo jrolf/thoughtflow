@@ -33,6 +33,8 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 
 `timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout` and `key`. LLM has no retry option. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
 
+`raise_errors` (default `False`): when True, `call` raises `ChatError` (also exported as `LLMError`) for a failed request in place of returning `[]`. The error carries `status`, `body`, `retryable`, `kind` (`auth`, `rate_limit`, `timeout`, `server`, `bad_request`, `network`, `aborted`, or `None`), and `retry_after`. An instance is callable: `llm(msgs)` is `llm.call(msgs)`. `LLM.cassette(path, model_id="openai:gpt-4o", key=...)` records or replays without a `live=` factory.
+
 ### Param buckets
 
 | Bucket | Examples | `default_params`? | On wire? |
