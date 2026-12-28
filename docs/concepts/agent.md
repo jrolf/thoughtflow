@@ -118,6 +118,12 @@ def log_choice(call, outcome, memory):
 agent = AGENT(llm=llm, tools=tools, hooks={"after_tool": log_choice})
 ```
 
+## Time, cost, and warnings
+
+`budget` also accepts `max_seconds` and `max_cost`. A stop still uses status `budget_exhausted`, and `{name}_outcome["budget"]` names the limit. `max_seconds` counts active run time and does not interrupt a call already in progress. Use `LLM(deadline_s=...)` or a tool `timeout_s` for that. `max_cost` needs a cost on the usage record. If a reply has no cost, the agent logs that once and names `LLM(prices=...)`.
+
+`budget={"warn_at": 0.85}` adds one internal notice when any set limit is nearly used, and one notice before the last allowed model call. Without `warn_at`, no notice is added.
+
 ## Capped tool results
 
 `AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.

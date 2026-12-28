@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import time
 
 from thoughtflow._util import event_stamp
 from thoughtflow.llm import LLM
@@ -40,6 +41,19 @@ _FILTERED_TOOL_ERROR = (
     "Error: the reply was blocked by a content filter, so this tool call was not run."
 )
 _CUT_OFF_REASONS = ("length", "max_tokens")
+
+
+def _now():
+    """Return a monotonic clock reading. Tests replace this function."""
+    return time.monotonic()
+
+
+_WARN_NOTICE = (
+    "You are near a run limit. Finish with the best answer you can give now."
+)
+_LAST_CALL_NOTICE = (
+    "This is the last allowed model call. Answer now with what you have."
+)
 HOOK_NAMES = (
     "build_messages",
     "before_model",
@@ -148,7 +162,9 @@ class AGENT:
                 A callable ``policy(name, arguments)`` returns the same values.
                 ``{"mode": "deny", "halt": True}`` ends the run as ``vetoed``.
             budget (dict, optional): Hard limits ``max_model_calls``,
-                ``max_tool_calls``, ``max_tokens`` (prompt + completion).
+                ``max_tool_calls``, ``max_tokens`` (prompt + completion),
+                ``max_seconds``, and ``max_cost``. ``warn_at`` adds one notice
+                near a limit. Unknown keys are ignored.
             checkpoint (callable, optional): ``checkpoint(memory)`` called after
                 the assistant tool_calls are written and after every tool result.
             protocol (str): ``"native"`` (``llm.chat`` tool calls), ``"text"``
@@ -191,6 +207,14 @@ class AGENT:
         self.allow = list(allow) if allow is not None else None
         self.policy = policy
         self.budget = dict(budget or {})
+        warn_at = self.budget.get("warn_at")
+        if warn_at is not None and (
+            isinstance(warn_at, bool)
+            or not isinstance(warn_at, (int, float))
+            or warn_at <= 0
+            or warn_at >= 1
+        ):
+            raise ValueError("warn_at must be a number above 0 and below 1")
         self.checkpoint = checkpoint
         self.protocol = protocol
         self.name = name
@@ -637,6 +661,8 @@ class AGENT:
         """
         state = self._load_run_state(memory)
         self.iteration_count = 0
+        self._cost_unmeasured = False
+        self._active_started = _now()
         status = None
 
         if memory.is_suspended():
@@ -654,6 +680,10 @@ class AGENT:
             if self._cancel_set():
                 status = "cancelled"
                 break
+            if self._time_exhausted(state):
+                status = "budget_exhausted"
+                state["budget"] = "max_seconds"
+                break
             if iterations >= self.max_iterations:
                 status = "max_iterations"
                 memory.add_log("Agent '{}' reached max iterations ({}).".format(
@@ -662,9 +692,11 @@ class AGENT:
                 break
             if self._over_budget(state, "max_model_calls", "model_calls", extra=0):
                 status = "budget_exhausted"
+                state["budget"] = "max_model_calls"
                 break
             iterations += 1
             self.iteration_count = iterations
+            self._maybe_warn(memory, state, iterations)
 
             try:
                 messages = self._native_messages(memory)
@@ -695,6 +727,7 @@ class AGENT:
                 break
             state["model_calls"] += 1
             self._add_usage(state, message.get("usage"))
+            self._note_cost(memory, state, message.get("usage"))
             self._emit_usage_on_memory(memory, message.get("usage"))
             self._observe(memory, "after_model", message)
 
@@ -771,6 +804,12 @@ class AGENT:
             if self._over_budget(state, "max_tokens", "total_tokens", extra=0):
                 self._answer_remaining(memory, calls, "Error: token budget exhausted.")
                 status = "budget_exhausted"
+                state["budget"] = "max_tokens"
+                break
+            if self._cost_exhausted(state):
+                self._answer_remaining(memory, calls, "Error: cost budget exhausted.")
+                status = "budget_exhausted"
+                state["budget"] = "max_cost"
                 break
             status = self._process_calls(memory, self._unanswered_calls(memory), None, state)
 
@@ -852,6 +891,18 @@ class AGENT:
                 state["tool_errors"] = prior["tool_errors"]
             if "finish_refusals" in prior:
                 state["finish_refusals"] = prior["finish_refusals"]
+            if "seconds" in prior:
+                state["seconds"] = prior["seconds"]
+            if "cost" in prior:
+                state["cost"] = prior["cost"]
+            if prior.get("warned"):
+                state["warned"] = True
+            if prior.get("last_notice"):
+                state["last_notice"] = True
+        if "max_seconds" in self.budget:
+            state.setdefault("seconds", 0)
+        if "max_cost" in self.budget:
+            state.setdefault("cost", 0)
         return state
 
     def _emit_usage_on_memory(self, memory, usage):
@@ -879,6 +930,86 @@ class AGENT:
         state["prompt_tokens"] += prompt
         state["completion_tokens"] += completion
         state["total_tokens"] += prompt + completion
+
+    def _elapsed(self, state):
+        """Add active time since the last check to ``state["seconds"]``."""
+        if "max_seconds" not in self.budget:
+            return 0
+        now = _now()
+        started = getattr(self, "_active_started", now)
+        state["seconds"] = state.get("seconds", 0) + (now - started)
+        self._active_started = now
+        return state["seconds"]
+
+    def _time_exhausted(self, state):
+        """True when ``max_seconds`` is set and active time has reached it."""
+        limit = self.budget.get("max_seconds")
+        if limit is None:
+            return False
+        return self._elapsed(state) >= limit
+
+    def _note_cost(self, memory, state, usage):
+        """Add reply cost when ``max_cost`` is set, or log that it cannot be measured."""
+        if "max_cost" not in self.budget:
+            return
+        cost = None
+        if isinstance(usage, dict):
+            cost = usage.get("cost")
+        if cost is None:
+            if not self._cost_unmeasured:
+                memory.add_log(
+                    "Agent '{}' cannot measure max_cost because the reply has no cost. "
+                    "Set LLM(prices=...) or use a provider that reports cost.".format(self.name)
+                )
+                self._cost_unmeasured = True
+            return
+        state["cost"] = state.get("cost", 0) + float(cost)
+
+    def _cost_exhausted(self, state):
+        """True when ``max_cost`` is set and accumulated cost has reached it."""
+        limit = self.budget.get("max_cost")
+        if limit is None:
+            return False
+        return state.get("cost", 0) >= limit
+
+    def _maybe_warn(self, memory, state, iterations):
+        """Add at most one budget notice before a model call."""
+        warn_at = self.budget.get("warn_at")
+        if warn_at is None:
+            return
+        last_call = iterations >= self.max_iterations
+        if last_call and not state.get("last_notice"):
+            memory.add_msg("user", _LAST_CALL_NOTICE, metadata={"internal": True})
+            state["last_notice"] = True
+            return
+        if state.get("warned") or state.get("last_notice"):
+            return
+        fraction = self._budget_fraction(state, iterations)
+        if fraction >= warn_at:
+            memory.add_msg("user", _WARN_NOTICE, metadata={"internal": True})
+            state["warned"] = True
+
+    def _budget_fraction(self, state, iterations):
+        """Largest used fraction across max_iterations and every set limit."""
+        fractions = []
+        if self.max_iterations:
+            fractions.append(iterations / float(self.max_iterations))
+        pairs = (
+            ("max_model_calls", "model_calls"),
+            ("max_tool_calls", "tool_calls"),
+            ("max_tokens", "total_tokens"),
+            ("max_seconds", "seconds"),
+            ("max_cost", "cost"),
+        )
+        if "max_seconds" in self.budget:
+            self._elapsed(state)
+        for limit_key, counter_key in pairs:
+            limit = self.budget.get(limit_key)
+            if limit:
+                fractions.append(state.get(counter_key, 0) / float(limit))
+        if not fractions:
+            return 0
+        return max(fractions)
 
     def _over_budget(self, state, limit_key, counter_key, extra=0):
         """True when ``counter + extra`` would exceed the configured limit."""
@@ -1243,6 +1374,10 @@ class AGENT:
             if self._cancel_set():
                 self._answer_remaining(memory, calls[idx:], "Error: run cancelled.")
                 return "cancelled"
+            if self._time_exhausted(state):
+                self._answer_remaining(memory, calls[idx:], "Error: time budget exhausted.")
+                state["budget"] = "max_seconds"
+                return "budget_exhausted"
             call = self._read_call(raw)
             verdict = self._gate_call(memory, call, decision, state)
             action = verdict["action"]
@@ -1273,6 +1408,7 @@ class AGENT:
                 return "suspended"
             if action == "budget":
                 self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
+                state["budget"] = "max_tool_calls"
                 return "budget_exhausted"
 
             result = self._execute_tool(
@@ -1295,6 +1431,8 @@ class AGENT:
     def _finish(self, memory, status, state):
         """Record status and outcome on MEMORY and return it."""
         status = status or "error"
+        if "max_seconds" in self.budget:
+            self._elapsed(state)
         outcome = dict(state)
         outcome["status"] = status
         outcome["iterations"] = self.iteration_count
