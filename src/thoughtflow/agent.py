@@ -1558,48 +1558,14 @@ class AGENT:
             if batch:
                 self._run_tool_batch(memory, batch, state)
                 batch = []
-            if action == "answer":
-                self._answer_call(
-                    memory, call, verdict["text"],
-                    outcome={"text": verdict["text"], "is_error": True},
-                )
+            stopped = self._settle_verdict(memory, calls, idx, call, verdict, state)
+            if stopped == "answered":
                 continue
-            if action == "halt":
-                self._answer_call(
-                    memory, call, verdict["text"],
-                    outcome={"text": verdict["text"], "is_error": True},
-                )
-                self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
-                return "vetoed"
-            if action == "suspend":
-                memory.suspend(
-                    "approval_required",
-                    pending={
-                        "call_id": call["id"],
-                        "name": call["name"],
-                        "arguments": call["arguments"],
-                        "remaining": [item.get("id") for item in calls[idx + 1:]],
-                    },
-                )
-                return "suspended"
-            if action == "budget":
-                self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
-                state["budget"] = "max_tool_calls"
-                return "budget_exhausted"
-
-            snapshot_error = self._run_snapshot(memory, call, state)
-            if snapshot_error is not None:
-                self._answer_call(
-                    memory, call, snapshot_error,
-                    outcome={"text": snapshot_error, "is_error": True},
-                )
+            if stopped is not None:
+                return stopped
+            stopped = self._run_one_call(memory, call, state)
+            if stopped is not None:
                 continue
-            result = self._execute_tool(
-                call["name"],
-                call["arguments"],
-                context=self._tool_context(call["id"], memory),
-            )
-            self._finish_tool_result(memory, call, result, state)
 
         if batch:
             self._run_tool_batch(memory, batch, state)
@@ -1617,50 +1583,75 @@ class AGENT:
                 return "budget_exhausted"
             call = self._read_call(raw)
             verdict = self._gate_call(memory, call, decision, state)
-            action = verdict["action"]
-
-            if action == "answer":
-                self._answer_call(
-                    memory, call, verdict["text"],
-                    outcome={"text": verdict["text"], "is_error": True},
-                )
+            stopped = self._settle_verdict(memory, calls, idx, call, verdict, state)
+            if stopped == "answered":
                 continue
-            if action == "halt":
-                self._answer_call(
-                    memory, call, verdict["text"],
-                    outcome={"text": verdict["text"], "is_error": True},
-                )
-                self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
-                return "vetoed"
-            if action == "suspend":
-                memory.suspend(
-                    "approval_required",
-                    pending={
-                        "call_id": call["id"],
-                        "name": call["name"],
-                        "arguments": call["arguments"],
-                        "remaining": [item.get("id") for item in calls[idx + 1:]],
-                    },
-                )
-                return "suspended"
-            if action == "budget":
-                self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
-                state["budget"] = "max_tool_calls"
-                return "budget_exhausted"
+            if stopped is not None:
+                return stopped
+            self._run_one_call(memory, call, state)
+        return None
 
-            snapshot_error = self._run_snapshot(memory, call, state)
-            if snapshot_error is not None:
-                self._answer_call(
-                    memory, call, snapshot_error,
-                    outcome={"text": snapshot_error, "is_error": True},
-                )
-                continue
-            result = self._execute_tool(
-                call["name"],
-                call["arguments"],
-                context=self._tool_context(call["id"], memory),
+    def _settle_verdict(self, memory, calls, idx, call, verdict, state):
+        """
+        Apply a gate verdict that does not run the tool.
+
+        Returns:
+            ``"answered"`` when the call was answered and the loop should
+            continue, a terminal status when the run must stop, or ``None``
+            when the tool should run.
+        """
+        action = verdict["action"]
+        if action == "run":
+            return None
+        if action == "answer":
+            self._answer_call(
+                memory, call, verdict["text"],
+                outcome={"text": verdict["text"], "is_error": True},
             )
-            self._finish_tool_result(memory, call, result, state)
+            return "answered"
+        if action == "halt":
+            self._answer_call(
+                memory, call, verdict["text"],
+                outcome={"text": verdict["text"], "is_error": True},
+            )
+            self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
+            return "vetoed"
+        if action == "suspend":
+            memory.suspend(
+                "approval_required",
+                pending={
+                    "call_id": call["id"],
+                    "name": call["name"],
+                    "arguments": call["arguments"],
+                    "remaining": [item.get("id") for item in calls[idx + 1:]],
+                },
+            )
+            return "suspended"
+        self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
+        state["budget"] = "max_tool_calls"
+        return "budget_exhausted"
+
+    def _run_one_call(self, memory, call, state):
+        """
+        Run one tool on the caller thread and write its answer.
+
+        Returns:
+            str or None: ``"answered"`` when the snapshot hook refused the
+            call, otherwise ``None``.
+        """
+        snapshot_error = self._run_snapshot(memory, call, state)
+        if snapshot_error is not None:
+            self._answer_call(
+                memory, call, snapshot_error,
+                outcome={"text": snapshot_error, "is_error": True},
+            )
+            return "answered"
+        result = self._execute_tool(
+            call["name"],
+            call["arguments"],
+            context=self._tool_context(call["id"], memory),
+        )
+        self._finish_tool_result(memory, call, result, state)
         return None
 
     def _finish(self, memory, status, state):

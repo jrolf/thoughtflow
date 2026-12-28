@@ -83,5 +83,5 @@ TOOL is the schema layer for LLM tool use. AGENT consumes TOOL instances, format
 ## Considerations for Future Development
 
 - Add adapter methods for provider-specific schema formats (Anthropic, Gemini) if they diverge from OpenAI.
-- Consider structured error handling (e.g., tool-specific error types) for richer agent loop behavior.
+- A tool that pauses the run to ask the person a question.
 - Document function registry patterns for `from_dict()` in multi-process or distributed settings.

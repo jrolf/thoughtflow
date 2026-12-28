@@ -81,8 +81,5 @@ memory = agent(memory)
 
 ## Considerations for Future Development
 
-- Streaming support for LLM responses during the loop.
-- Structured output for tool-call parsing (reduce reliance on JSON-in-text).
-- Configurable tool-call format adapters for non-OpenAI providers.
-- Trace/event integration for each iteration and tool execution.
-- Support for parallel tool execution when the LLM requests multiple calls at once.
+- Structured output for tool-call parsing on the text protocol.
+- A tool or a policy question that pauses the run, beyond approval.

@@ -212,6 +212,25 @@ memory = agent(memory)
 
 ---
 
+## All of the options
+
+The plain constructor stays first. This example turns the options on together. Each one can also be passed alone.
+
+```python
+# stop = threading.Event()
+# agent = AGENT(
+#     llm=llm,
+#     tools=tools,
+#     params={"temperature": 0},
+#     on_event=show,
+#     cancel=stop,
+#     hooks={"on_finish": check_done},
+#     budget={"max_seconds": 60, "max_cost": 1.0, "warn_at": 0.85},
+#     max_parallel_tools=4,
+#     max_result_chars=4000,
+# )
+```
+
 ## Design Philosophy
 
 - **One contract**: `memory = agent(memory)`, same as every other primitive

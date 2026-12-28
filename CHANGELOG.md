@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Every new feature is off by default, and a plain `AGENT` behaves as in 0.3.4.
+
 ### Added
 - Golden tests pin the default `AGENT` and `TOOL` behavior, and `make check-legacy` also runs the v0.3.4 unit tests.
 - `TOOL` accepts `concurrent_safe`, `mutating`, `timeout_s`, and `max_result_chars`. All are off by default (issue #113).
