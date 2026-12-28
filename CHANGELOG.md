@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AGENT(hooks=...)` adds loop hooks, including `on_finish`. Off by default (issues #102, #128). A closing thought and a decide event are hook recipes (issues #72, #74).
 - `budget` accepts `max_seconds`, `max_cost`, and `warn_at`. A budget stop names the limit in `{name}_outcome["budget"]` (issue #104).
 - `agent.post(text)` delivers a message before the next model call (issue #105).
+- `AGENT(max_parallel_tools=...)` runs tools marked `concurrent_safe` together. Both choices are required (issues #106, #71).
+- `hooks={"before_first_mutation": ...}` runs once before the first mutating tool.
 
 ### Changed
 - The native `AGENT` loop reads, gates, and answers each tool call in separate steps. The transcript and the answers are unchanged.

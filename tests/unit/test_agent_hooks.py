@@ -40,8 +40,7 @@ def test_unknown_or_bad_hooks_raise():
         AGENT(llm=None, hooks={"nope": lambda memory: None})
     with pytest.raises(ValueError, match="must be callable"):
         AGENT(llm=None, hooks={"on_stop": "nope"})
-    with pytest.raises(ValueError, match="before_first_mutation"):
-        AGENT(llm=None, hooks={"before_first_mutation": lambda memory: None})
+    AGENT(llm=None, hooks={"before_first_mutation": lambda memory: None})
 
 
 def test_build_messages_replaces_the_default_view():

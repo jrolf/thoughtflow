@@ -128,6 +128,12 @@ agent = AGENT(llm=llm, tools=tools, hooks={"after_tool": log_choice})
 
 `agent.post(text)` queues a message. Before each model call, everything waiting is delivered as one user message. A post whose source is not `user` is marked internal. A post that arrives after the last model call waits for the next run. `PlanActAgent` does not deliver posts.
 
+## Parallel tools
+
+Two choices are required. The tool sets `concurrent_safe=True`, and the agent sets `max_parallel_tools=4`. Either one alone leaves the run serial. A concurrent-safe tool must not write to MEMORY. A tool that is recording stays serial.
+
+`hooks={"before_first_mutation": snapshot}` runs once, before the first tool marked `mutating=True`.
+
 ## Capped tool results
 
 `AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.

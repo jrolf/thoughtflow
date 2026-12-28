@@ -63,6 +63,7 @@ HOOK_NAMES = (
     "after_tool",
     "on_finish",
     "on_stop",
+    "before_first_mutation",
 )
 
 
@@ -140,6 +141,7 @@ class AGENT:
         on_event=None,
         cancel=None,
         hooks=None,
+        max_parallel_tools=None,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -190,6 +192,9 @@ class AGENT:
                 status ``cancelled``. Clear it before reusing the agent.
             hooks (dict, optional): Callables keyed by hook name. ``None``
                 runs no hooks. See ``HOOK_NAMES``.
+            max_parallel_tools (int, optional): Run safe tools together, up to
+                this many at a time. ``None`` keeps every tool serial. ``1``
+                is also serial.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
@@ -241,6 +246,14 @@ class AGENT:
             self._loop_options["cancel"] = cancel
         if hooks is not None:
             self._loop_options["hooks"] = self._checked_hooks(hooks)
+        if max_parallel_tools is not None:
+            if (
+                isinstance(max_parallel_tools, bool)
+                or not isinstance(max_parallel_tools, int)
+                or max_parallel_tools < 1
+            ):
+                raise ValueError("max_parallel_tools must be an integer of at least 1")
+            self._loop_options["max_parallel_tools"] = max_parallel_tools
         # deque append and popleft are atomic, so post() needs no lock.
         # A lock would also stop the agent from being copied.
         self._inbox = collections.deque()
@@ -945,6 +958,8 @@ class AGENT:
                 state["seconds"] = prior["seconds"]
             if "cost" in prior:
                 state["cost"] = prior["cost"]
+            if prior.get("mutation_seen"):
+                state["mutation_seen"] = True
             if prior.get("warned"):
                 state["warned"] = True
             if prior.get("last_notice"):
@@ -1414,12 +1429,184 @@ class AGENT:
             outcome = {"text": text, "is_error": False}
         self._observe(memory, "after_tool", call, outcome)
 
+    def _can_join_batch(self, call):
+        """
+        True when this call may run beside other safe calls.
+
+        The tool must say it is concurrent safe, must not be mutating, and
+        must not be recording, because MEMORY has no lock.
+        """
+        tool = self._tool_map.get(call["name"])
+        if tool is None:
+            return False
+        if getattr(tool, "concurrent_safe", False) is not True:
+            return False
+        if getattr(tool, "mutating", False):
+            return False
+        if getattr(tool, "_record_memory", None) is not None:
+            return False
+        return True
+
+    def _run_snapshot(self, memory, call, state):
+        """
+        Run ``before_first_mutation`` once, before the first mutating tool.
+
+        Returns:
+            str or None: An error answer when the hook raises, otherwise None.
+        """
+        hook = self._hook("before_first_mutation")
+        if hook is None or state.get("mutation_seen"):
+            return None
+        tool = self._tool_map.get(call["name"])
+        if tool is None or not getattr(tool, "mutating", False):
+            return None
+        try:
+            hook(memory)
+        except Exception as exc:
+            return "Error: before_first_mutation failed: {}".format(exc)
+        state["mutation_seen"] = True
+        return None
+
+    def _finish_tool_result(self, memory, call, result, state):
+        """Count, cap, and answer one tool result on the caller thread."""
+        state["tool_calls"] += 1
+        outcome = self._as_outcome(result)
+        if outcome["is_error"]:
+            state["tool_errors"] = state.get("tool_errors", 0) + 1
+        text, stamp = self._cap_text(memory, call["name"], outcome["text"])
+        metadata = None
+        if stamp is not None:
+            metadata = {"full_result": stamp}
+        outcome["text"] = text
+        self._answer_call(memory, call, text, metadata=metadata, outcome=outcome)
+
+    def _run_tool_batch(self, memory, batch, state):
+        """
+        Run a batch of safe calls and write the answers in request order.
+
+        Workers only execute tools. A batch of one runs on the caller thread.
+        """
+        limit = self._loop_options.get("max_parallel_tools") or 1
+        results = [None] * len(batch)
+
+        def run_one(index):
+            """Execute one call, or skip it if cancel landed first."""
+            call = batch[index]
+            if self._cancel_set():
+                return _ToolErrorText("Error: run cancelled.")
+            return self._execute_tool(
+                call["name"],
+                call["arguments"],
+                context=self._tool_context(call["id"], memory),
+            )
+
+        if len(batch) == 1 or limit == 1:
+            results[0] = run_one(0)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            workers = min(len(batch), limit)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = []
+                for index in range(len(batch)):
+                    futures.append(pool.submit(run_one, index))
+                for index, future in enumerate(futures):
+                    results[index] = future.result()
+
+        for index, call in enumerate(batch):
+            self._finish_tool_result(memory, call, results[index], state)
+
     def _process_calls(self, memory, calls, decision, state):
         """
         Answer each pending tool call; return a terminal status or ``None``.
 
         ``None`` means every call was answered and the model should run again.
+        With ``max_parallel_tools`` unset, every call stays serial.
         """
+        if "max_parallel_tools" in self._loop_options:
+            return self._process_calls_parallel(memory, calls, decision, state)
+        return self._process_calls_serial(memory, calls, decision, state)
+
+    def _process_calls_parallel(self, memory, calls, decision, state):
+        """Run safe calls in batches and keep every other call serial."""
+        batch = []
+        for idx, raw in enumerate(calls):
+            call = self._read_call(raw)
+            if batch and not self._can_join_batch(call):
+                self._run_tool_batch(memory, batch, state)
+                batch = []
+            if self._cancel_set():
+                if batch:
+                    self._run_tool_batch(memory, batch, state)
+                    batch = []
+                self._answer_remaining(memory, calls[idx:], "Error: run cancelled.")
+                return "cancelled"
+            if self._time_exhausted(state):
+                if batch:
+                    self._run_tool_batch(memory, batch, state)
+                    batch = []
+                self._answer_remaining(memory, calls[idx:], "Error: time budget exhausted.")
+                state["budget"] = "max_seconds"
+                return "budget_exhausted"
+
+            verdict = self._gate_call(memory, call, decision, state, planned=len(batch))
+            action = verdict["action"]
+            if action == "run" and self._can_join_batch(call):
+                batch.append(call)
+                continue
+
+            if batch:
+                self._run_tool_batch(memory, batch, state)
+                batch = []
+            if action == "answer":
+                self._answer_call(
+                    memory, call, verdict["text"],
+                    outcome={"text": verdict["text"], "is_error": True},
+                )
+                continue
+            if action == "halt":
+                self._answer_call(
+                    memory, call, verdict["text"],
+                    outcome={"text": verdict["text"], "is_error": True},
+                )
+                self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
+                return "vetoed"
+            if action == "suspend":
+                memory.suspend(
+                    "approval_required",
+                    pending={
+                        "call_id": call["id"],
+                        "name": call["name"],
+                        "arguments": call["arguments"],
+                        "remaining": [item.get("id") for item in calls[idx + 1:]],
+                    },
+                )
+                return "suspended"
+            if action == "budget":
+                self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
+                state["budget"] = "max_tool_calls"
+                return "budget_exhausted"
+
+            snapshot_error = self._run_snapshot(memory, call, state)
+            if snapshot_error is not None:
+                self._answer_call(
+                    memory, call, snapshot_error,
+                    outcome={"text": snapshot_error, "is_error": True},
+                )
+                continue
+            result = self._execute_tool(
+                call["name"],
+                call["arguments"],
+                context=self._tool_context(call["id"], memory),
+            )
+            self._finish_tool_result(memory, call, result, state)
+
+        if batch:
+            self._run_tool_batch(memory, batch, state)
+        return None
+
+    def _process_calls_serial(self, memory, calls, decision, state):
+        """Answer calls one at a time, in request order."""
         for idx, raw in enumerate(calls):
             if self._cancel_set():
                 self._answer_remaining(memory, calls[idx:], "Error: run cancelled.")
@@ -1461,21 +1648,19 @@ class AGENT:
                 state["budget"] = "max_tool_calls"
                 return "budget_exhausted"
 
+            snapshot_error = self._run_snapshot(memory, call, state)
+            if snapshot_error is not None:
+                self._answer_call(
+                    memory, call, snapshot_error,
+                    outcome={"text": snapshot_error, "is_error": True},
+                )
+                continue
             result = self._execute_tool(
                 call["name"],
                 call["arguments"],
                 context=self._tool_context(call["id"], memory),
             )
-            state["tool_calls"] += 1
-            outcome = self._as_outcome(result)
-            if outcome["is_error"]:
-                state["tool_errors"] = state.get("tool_errors", 0) + 1
-            text, stamp = self._cap_text(memory, call["name"], outcome["text"])
-            metadata = None
-            if stamp is not None:
-                metadata = {"full_result": stamp}
-            outcome["text"] = text
-            self._answer_call(memory, call, text, metadata=metadata, outcome=outcome)
+            self._finish_tool_result(memory, call, result, state)
         return None
 
     def _finish(self, memory, status, state):
