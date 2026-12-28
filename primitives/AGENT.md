@@ -15,8 +15,9 @@ The core loop runs up to `max_iterations` times. Each iteration:
 1. **Build messages** — System prompt plus conversation history from memory.
 2. **Call the LLM** — With tool schemas in the params (OpenAI-compatible format).
 3. **Parse tool calls** — The response may contain JSON with `tool_calls`, `tool_call`, or a single `name`/`arguments` structure.
-4. **If no tool calls** — Treat the response as final. Store it in memory as assistant message and in `{name}_result`. Exit.
-5. **If tool calls exist** — Run `on_tool_call` hook (if set). If it returns False, skip that call. Otherwise execute each tool, add "action" and "result" messages to memory, and repeat from step 1.
+4. **Inspect the finish reason** — A `length` response is not final: cut-off tool calls receive an error without running, and the model gets a bounded continuation retry. A `content_filter` response ends with `{name}_status == "content_filter"`.
+5. **If no tool calls** — Treat a normal response as final. Store it in memory as assistant message and in `{name}_result`. Exit.
+6. **If tool calls exist** — Run `on_tool_call` hook (if set). If it returns False, skip that call. Otherwise execute each tool, add "action" and "result" messages to memory, and repeat from step 1.
 
 Tool interactions are stored in memory using "action" (the tool request) and "result" (the tool output) roles so the LLM sees the full context on the next iteration.
 
@@ -28,6 +29,7 @@ Tool interactions are stored in memory using "action" (the tool request) and "re
 | tools | List of TOOL instances | [] |
 | system_prompt | System-level instructions | "You are a helpful assistant." |
 | max_iterations | Max tool-use loop iterations | 10 |
+| max_length_retries | Continuation attempts after an output-limit response | 2 |
 | name | Identifier for logging and result storage | "agent" |
 | on_tool_call | Callable(tool_name, arguments) called before each execution; return False to block | None |
 | merge_augments | Fold augmenting memory events into user messages for LLM calls only | False |
@@ -38,7 +40,7 @@ When the llm has `chat()` (`protocol="auto"` or `"native"`), AGENT uses native t
 
 Governance options (native protocol only): `allow=[names]`; `policy={"refund": {"mode": "approve_over", "field": "amount", "limit": 100}}` with modes `allow`, `deny` (add `"halt": True` to end the run), `approve`, and `approve_over`, or a callable `policy(name, arguments)`; `budget={"max_model_calls", "max_tool_calls", "max_tokens"}`. A call that needs approval suspends the run (`memory.suspend`, `{name}_status == "suspended"`). Rehydrate the MEMORY later and call `agent(memory, decision={"approve": True})` (or a list or dict of call ids) to resume; repeating the decision never double-executes a tool.
 
-`{name}_status` ends as `final`, `suspended`, `max_iterations`, `budget_exhausted`, `vetoed`, or `error`, and `{name}_outcome` carries counters (`model_calls`, `tool_calls`, token usage, `vetoed`). `tool_loop(memory, llm, tools, policy=..., budget=..., allow=..., checkpoint=..., decision=...)` is a one-call helper over the same code.
+`{name}_status` ends as `final`, `suspended`, `max_iterations`, `budget_exhausted`, `vetoed`, `length`, `content_filter`, or `error`, and `{name}_outcome` carries counters (`model_calls`, `tool_calls`, `length_hits`, token usage, `vetoed`). `tool_loop(memory, llm, tools, policy=..., budget=..., allow=..., checkpoint=..., decision=...)` is a one-call helper over the same code.
 
 ## Usage
 

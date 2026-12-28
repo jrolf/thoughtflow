@@ -67,7 +67,8 @@ When the `LLM` supports `chat()`, `AGENT` (and the functional `tool_loop(memory,
 3. **Write-ahead persist** — write the `assistant` message with its `tool_calls` to `MEMORY` *before* any tool executes, and fire `checkpoint(memory)` if configured.
 4. **Govern & execute** — check `allow=[...]`, `on_tool_call`, `policy` (`"allow"`, `"deny"`, `"approve"`, `"approve_over"`, or `callable(name, args)`), and `budget` (`max_model_calls`, `max_tool_calls`, `max_tokens`). Every `tool_call_id` receives a `role="tool"` answer (even when vetoed, unknown, or budget-halted) and triggers `checkpoint(memory)`.
 5. **Suspend & resume** — if a call requires approval, `AGENT` calls `memory.suspend(...)` and returns with `{name}_status == "suspended"`. Rehydrate the `MEMORY` later and call `agent(memory, decision={"approve": True})` to resume directly from the unanswered `tool_calls` without re-running completed tools.
-6. **Outcome recording** — stores `{name}_status` (`"final"`, `"suspended"`, `"max_iterations"`, `"budget_exhausted"`, `"vetoed"`, or `"error"`) and `{name}_outcome` (`ok`, `model_calls`, `tool_calls`, token counts, `vetoed`).
+6. **Finish reasons** — output-limit (`length`) replies are not accepted as final answers. The agent answers their tool calls with an error without running them, then asks the model to continue up to `max_length_retries` times (default `2`). A `content_filter` reply ends immediately with that status.
+7. **Outcome recording** — stores `{name}_status` (`"final"`, `"suspended"`, `"max_iterations"`, `"budget_exhausted"`, `"vetoed"`, `"length"`, `"content_filter"`, or `"error"`) and `{name}_outcome` (`ok`, `model_calls`, `tool_calls`, `length_hits`, token counts, `vetoed`).
 
 ### 2. Text-JSON Fallback Protocol (`anthropic`, `gemini`, or `call()`-only mocks)
 
