@@ -635,6 +635,34 @@ class TestNativeToolLoop:
         assert second[-1]["role"] == "tool" and second[-1]["tool_call_id"] == "c1"
         assert second[-2]["tool_calls"][0]["function"]["name"] == "refund"
 
+    def test_truncated_tool_call_arguments_stay_valid_json_on_the_next_request(self):
+        """Issue #84: a cut-off tool call must not send invalid JSON back to the provider."""
+        tool, log = make_counting_tool()
+        truncated = {
+            "content": "",
+            "tool_calls": [{
+                "id": "c1",
+                "name": "refund",
+                "arguments": {},
+                "raw_arguments": '{"amount": 5',
+                "arguments_error": "Arguments are not valid JSON",
+            }],
+            "finish_reason": "length",
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }
+        llm = ChatScript([truncated, final_msg("Done")])
+        memory = AGENT(llm=llm, tools=[tool], name="a")(user_memory())
+
+        assert log == []
+        assert memory.get_var("a_result") == "Done"
+        second = llm.requests[1]["messages"]
+        assistant = [m for m in second if m.get("role") == "assistant" and m.get("tool_calls")][0]
+        args = assistant["tool_calls"][0]["function"]["arguments"]
+        assert json.loads(args) == {}
+        tool_msgs = [m for m in second if m.get("role") == "tool"]
+        assert tool_msgs
+        assert "invalid arguments" in tool_msgs[0]["content"]
+
     def test_write_ahead_and_checkpoint_order(self):
         seen = []
 

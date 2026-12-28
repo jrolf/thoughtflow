@@ -520,6 +520,60 @@ class TestLlmViewAugments:
             memory.add_msg('user', 'hi', tool_calls=[{'id': 'c1', 'name': 'x', 'arguments': {}}])
 
 
+class TestWireToolCallArguments:
+    """Issue #84: truncated tool-call arguments must not go back to the provider as invalid JSON."""
+
+    def test_truncated_raw_arguments_are_sent_as_empty_object(self, memory):
+        """The issue repro: a cut-off write keeps the raw text in MEMORY and sends '{}' on the wire."""
+        truncated = '{"path": "a.py", "content": "def f('
+        memory.add_msg('user', 'go')
+        memory.add_msg('assistant', '', tool_calls=[{
+            'id': 'c1',
+            'name': 'write',
+            'arguments': {},
+            'raw_arguments': truncated,
+            'arguments_error': 'Arguments are not valid JSON',
+        }])
+        memory.add_msg('tool', 'Error: invalid arguments', tool_call_id='c1', name='write')
+
+        wire = memory.get_llm_msgs(format='openai')
+        args = wire[1]['tool_calls'][0]['function']['arguments']
+        assert args == '{}'
+        assert json.loads(args) == {}
+
+        stored = memory.get_msgs(include=['assistant'])[0]['tool_calls'][0]
+        assert stored['raw_arguments'] == truncated
+        assert stored['arguments_error'] == 'Arguments are not valid JSON'
+
+    def test_valid_raw_arguments_keep_original_spacing(self, memory):
+        """A well-formed raw_arguments string is sent unchanged, including unusual spacing."""
+        raw = '{ "path" : "a.py" }'
+        memory.add_msg('assistant', '', tool_calls=[{
+            'id': 'c1',
+            'name': 'read',
+            'arguments': {'path': 'a.py'},
+            'raw_arguments': raw,
+            'arguments_error': None,
+        }])
+        wire = memory.get_llm_msgs(format='openai')
+        assert wire[0]['tool_calls'][0]['function']['arguments'] == raw
+
+    def test_wire_format_truncated_arguments_are_sent_as_empty_object(self, memory):
+        """Imported transcripts that already use the OpenAI function shape get the same guard."""
+        memory.add_msg('assistant', '', tool_calls=[{
+            'id': 'c1',
+            'type': 'function',
+            'function': {
+                'name': 'write',
+                'arguments': '{"path": "a.py", "content": "def f(',
+            },
+        }])
+        wire = memory.get_llm_msgs(format='openai')
+        args = wire[0]['tool_calls'][0]['function']['arguments']
+        assert args == '{}'
+        assert json.loads(args) == {}
+
+
 # ============================================================================
 # Log Operation Tests
 # ============================================================================

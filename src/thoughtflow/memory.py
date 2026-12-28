@@ -470,12 +470,61 @@ class MEMORY:
         return normalized
 
     @staticmethod
+    def _is_json_object(text):
+        """
+        Return True when ``text`` parses as a JSON object.
+
+        Providers require ``function.arguments`` to be a JSON object string.
+        Truncated model output, arrays, and other non-objects fail this check
+        so the wire copy can be replaced without changing what MEMORY stores.
+
+        Args:
+            text: Candidate JSON text. Non-strings return False.
+
+        Returns:
+            bool: True only when ``json.loads`` succeeds and yields a dict.
+
+        Example:
+            >>> MEMORY._is_json_object('{"path": "a.py"}')
+            True
+            >>> MEMORY._is_json_object('{"path": "a.py"')
+            False
+        """
+        if not isinstance(text, str):
+            return False
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            return False
+        return isinstance(parsed, dict)
+
+    @staticmethod
     def _wire_tool_call(tc, idx=0):
-        """Convert a stored tool_call dict into OpenAI wire format."""
+        """
+        Convert a stored tool_call dict into OpenAI wire format.
+
+        Well-formed calls go out byte for byte as stored. When ``raw_arguments``
+        or a wire-format ``function.arguments`` string is not a JSON object,
+        the wire copy uses the parsed ``arguments`` dict, or ``"{}"`` when that
+        is also unusable. The stored event keeps ``raw_arguments`` and
+        ``arguments_error`` for audit and replay.
+
+        Args:
+            tc (dict): Stored tool call, either ``{id, name, arguments, raw_arguments}``
+                or already in OpenAI wire form with a ``function`` dict.
+            idx (int): Fallback index used when ``id`` is missing.
+
+        Returns:
+            dict: ``{id, type, function: {name, arguments}}`` ready for the provider.
+        """
         if "function" in tc and isinstance(tc["function"], dict):
             fn = dict(tc["function"])
             args = fn.get("arguments", "")
-            if not isinstance(args, str):
+            if isinstance(args, str):
+                # Hand-built or imported transcripts can carry a truncated string.
+                if not MEMORY._is_json_object(args):
+                    fn["arguments"] = "{}"
+            else:
                 fn["arguments"] = json.dumps(args)
             return {
                 "id": tc.get("id") or "call_{}".format(idx),
@@ -483,11 +532,17 @@ class MEMORY:
                 "function": fn,
             }
         raw_args = tc.get("raw_arguments")
-        if raw_args is not None and isinstance(raw_args, str):
+        if isinstance(raw_args, str) and MEMORY._is_json_object(raw_args):
+            # Keep the model's original spacing when the text is already valid.
             args_str = raw_args
         else:
             args_val = tc.get("arguments", {})
-            args_str = args_val if isinstance(args_val, str) else json.dumps(args_val)
+            if isinstance(args_val, str) and MEMORY._is_json_object(args_val):
+                args_str = args_val
+            elif isinstance(args_val, dict):
+                args_str = json.dumps(args_val)
+            else:
+                args_str = "{}"
         return {
             "id": tc.get("id") or "call_{}".format(idx),
             "type": "function",
