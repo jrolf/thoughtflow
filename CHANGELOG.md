@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AGENT(max_result_chars=...)` caps tool result text and stores the full text in MEMORY (issue #108).
 - When a tool runs and fails, `{name}_outcome` gains `tool_errors`. A clean run does not get that key.
 - `AGENT` accepts `params`, `on_event`, and `cancel`. All are off by default. `cancel` ends the run with status `cancelled` (issue #101).
+- `AGENT(hooks=...)` adds loop hooks, including `on_finish`. Off by default (issues #102, #128). A closing thought and a decide event are hook recipes (issues #72, #74).
 
 ### Changed
 - The native `AGENT` loop reads, gates, and answers each tool call in separate steps. The transcript and the answers are unchanged.

@@ -15,6 +15,7 @@ parts of the loop to implement different agentic methodologies.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 
@@ -39,6 +40,15 @@ _FILTERED_TOOL_ERROR = (
     "Error: the reply was blocked by a content filter, so this tool call was not run."
 )
 _CUT_OFF_REASONS = ("length", "max_tokens")
+HOOK_NAMES = (
+    "build_messages",
+    "before_model",
+    "after_model",
+    "before_tool",
+    "after_tool",
+    "on_finish",
+    "on_stop",
+)
 
 
 class _ToolErrorText(str):
@@ -114,6 +124,7 @@ class AGENT:
         params=None,
         on_event=None,
         cancel=None,
+        hooks=None,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -160,6 +171,8 @@ class AGENT:
                 makes the loop stream. ``None`` does not stream.
             cancel (threading.Event, optional): Set it to end the run with
                 status ``cancelled``. Clear it before reusing the agent.
+            hooks (dict, optional): Callables keyed by hook name. ``None``
+                runs no hooks. See ``HOOK_NAMES``.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
@@ -201,12 +214,60 @@ class AGENT:
             self._loop_options["on_event"] = on_event
         if cancel is not None:
             self._loop_options["cancel"] = cancel
+        if hooks is not None:
+            self._loop_options["hooks"] = self._checked_hooks(hooks)
 
     def _governed(self):
         """True when any governance option needs the native protocol."""
         return bool(
             self.allow is not None or self.policy or self.budget or self.checkpoint
         )
+
+    def _checked_hooks(self, hooks):
+        """
+        Return a copy of ``hooks`` after checking names and callables.
+
+        Raises:
+            ValueError: When ``hooks`` is not a dict, a name is unknown, or a
+                value is not callable.
+        """
+        if not isinstance(hooks, dict):
+            raise ValueError("hooks must be a dict, got {}".format(type(hooks).__name__))
+        unknown = sorted(set(hooks) - set(HOOK_NAMES))
+        if unknown:
+            raise ValueError(
+                "Unknown hooks: {}. Valid names: {}".format(
+                    ", ".join(unknown), ", ".join(HOOK_NAMES)
+                )
+            )
+        checked = {}
+        for name, hook in hooks.items():
+            if not callable(hook):
+                raise ValueError("hook '{}' must be callable".format(name))
+            checked[name] = hook
+        return checked
+
+    def _hook(self, name):
+        """Return one hook, or ``None`` when it was not set."""
+        hooks = self._loop_options.get("hooks") or {}
+        return hooks.get(name)
+
+    def _observe(self, memory, name, *args):
+        """
+        Run an observing hook and log a failure without stopping the run.
+
+        Args:
+            memory: MEMORY for this run.
+            name (str): Hook name.
+            *args: Arguments before ``memory``.
+        """
+        hook = self._hook(name)
+        if hook is None:
+            return
+        try:
+            hook(*(args + (memory,)))
+        except Exception as exc:
+            memory.add_log("Agent '{}' hook '{}' error: {}".format(self.name, name, exc))
 
     def _option_names(self):
         """Return the loop option names the caller set, in a stable order."""
@@ -605,10 +666,25 @@ class AGENT:
             iterations += 1
             self.iteration_count = iterations
 
-            messages = self._native_messages(memory)
-            tools = [t.to_schema() for t in self.tools] or None
             try:
-                message = self.llm.chat(messages, **self._chat_kwargs(tools))
+                messages = self._native_messages(memory)
+                params = dict(self._loop_options.get("params") or {})
+                before_model = self._hook("before_model")
+                if before_model is not None:
+                    changed = before_model(messages, params, memory)
+                    if changed is not None:
+                        messages, params = changed
+            except Exception as e:
+                memory.add_log("Agent '{}' model error: {}".format(self.name, e))
+                state["error"] = str(e)
+                status = "error"
+                break
+            tools = [t.to_schema() for t in self.tools] or None
+            chat_kwargs = self._chat_kwargs(tools)
+            if before_model is not None or "params" in self._loop_options:
+                chat_kwargs["params"] = params
+            try:
+                message = self.llm.chat(messages, **chat_kwargs)
             except Exception as e:
                 if self._cancel_set():
                     status = "cancelled"
@@ -620,6 +696,7 @@ class AGENT:
             state["model_calls"] += 1
             self._add_usage(state, message.get("usage"))
             self._emit_usage_on_memory(memory, message.get("usage"))
+            self._observe(memory, "after_model", message)
 
             calls = list(message.get("tool_calls") or [])
             content = message.get("content") or ""
@@ -672,6 +749,11 @@ class AGENT:
                 continue
 
             if not calls:
+                note = self._finish_note(content, memory, state, iterations)
+                if note is not None:
+                    memory.add_msg("assistant", content)
+                    memory.add_msg("user", note, metadata={"internal": True})
+                    continue
                 memory.add_msg("assistant", content)
                 memory.set_var(
                     "{}_result".format(self.name), content,
@@ -694,8 +776,42 @@ class AGENT:
 
         return self._finish(memory, status, state)
 
+    def _finish_note(self, content, memory, state, iterations):
+        """
+        Ask ``on_finish`` whether a final reply should be refused.
+
+        Returns:
+            str or None: The note to send back to the model, or ``None`` to
+            accept the reply. A missing hook, a raised hook, a reached
+            refusal limit, or no remaining model call all accept.
+        """
+        hook = self._hook("on_finish")
+        if hook is None:
+            return None
+        state["finish_refusals"] = state.get("finish_refusals", 0)
+        try:
+            note = hook(content, memory)
+        except Exception as exc:
+            memory.add_log("Agent '{}' hook 'on_finish' error: {}".format(self.name, exc))
+            return None
+        if not isinstance(note, str) or not note:
+            return None
+        limit = self.budget.get("max_finish_refusals", 1)
+        if state["finish_refusals"] >= limit:
+            return None
+        # Do not refuse when the loop cannot ask the model again.
+        if iterations >= self.max_iterations:
+            return None
+        if self._over_budget(state, "max_model_calls", "model_calls", extra=0):
+            return None
+        state["finish_refusals"] += 1
+        return note
+
     def _native_messages(self, memory):
         """System prompt plus provider-valid history for ``llm.chat``."""
+        build_messages = self._hook("build_messages")
+        if build_messages is not None:
+            return build_messages(memory)
         messages = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
@@ -734,6 +850,8 @@ class AGENT:
             # Present only after a tool has failed, so a clean run stays clean.
             if "tool_errors" in prior:
                 state["tool_errors"] = prior["tool_errors"]
+            if "finish_refusals" in prior:
+                state["finish_refusals"] = prior["finish_refusals"]
         return state
 
     def _emit_usage_on_memory(self, memory, usage):
@@ -933,6 +1051,32 @@ class AGENT:
         if call.get("error"):
             text = "Error: invalid arguments for '{}': {}".format(name, call["error"])
             return {"action": "answer", "text": text}
+        before_tool = self._hook("before_tool")
+        if before_tool is not None:
+            try:
+                offered = {
+                    "id": call["id"],
+                    "name": call["name"],
+                    "arguments": copy.deepcopy(call["arguments"]),
+                }
+                replacement = before_tool(offered, memory)
+            except Exception as exc:
+                text = "Error: before_tool failed for '{}': {}".format(call["name"], exc)
+                return {"action": "answer", "text": text}
+            if replacement is False:
+                text = "Blocked: '{}' was not permitted by the host.".format(call["name"])
+                return {"action": "answer", "text": text}
+            if isinstance(replacement, dict):
+                new_name = replacement.get("name", call["name"])
+                new_arguments = replacement.get("arguments", call["arguments"])
+                if new_name != call["name"] or new_arguments != call["arguments"]:
+                    memory.add_log(
+                        "Agent '{}' before_tool changed call '{}'.".format(self.name, call["id"])
+                    )
+                call["name"] = new_name
+                call["arguments"] = new_arguments
+        name = call["name"]
+        arguments = call["arguments"]
         if name not in self._tool_map or (self.allow is not None and name not in self.allow):
             text = "Error: tool '{}' is not available.".format(name)
             return {"action": "answer", "text": text}
@@ -1064,7 +1208,7 @@ class AGENT:
         outcome = self._as_outcome(result)
         return self._cap_text(memory, tool_name, outcome["text"])
 
-    def _answer_call(self, memory, call, text, metadata=None):
+    def _answer_call(self, memory, call, text, metadata=None, outcome=None):
         """
         Write one tool answer and run the checkpoint hook.
 
@@ -1073,6 +1217,7 @@ class AGENT:
             call (dict): A call from ``_read_call``.
             text (str): The answer the model will see.
             metadata (dict, optional): Stored only when given, for a capped result.
+            outcome (dict, optional): What ``after_tool`` sees. Defaults to the text.
 
         Example:
             >>> # agent._answer_call(memory, call, "5")  # doctest: +SKIP
@@ -1084,6 +1229,9 @@ class AGENT:
         else:
             memory.add_msg("tool", text, tool_call_id=call["id"], name=call["name"])
         self._run_checkpoint(memory)
+        if outcome is None:
+            outcome = {"text": text, "is_error": False}
+        self._observe(memory, "after_tool", call, outcome)
 
     def _process_calls(self, memory, calls, decision, state):
         """
@@ -1100,10 +1248,16 @@ class AGENT:
             action = verdict["action"]
 
             if action == "answer":
-                self._answer_call(memory, call, verdict["text"])
+                self._answer_call(
+                    memory, call, verdict["text"],
+                    outcome={"text": verdict["text"], "is_error": True},
+                )
                 continue
             if action == "halt":
-                self._answer_call(memory, call, verdict["text"])
+                self._answer_call(
+                    memory, call, verdict["text"],
+                    outcome={"text": verdict["text"], "is_error": True},
+                )
                 self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
                 return "vetoed"
             if action == "suspend":
@@ -1134,7 +1288,8 @@ class AGENT:
             metadata = None
             if stamp is not None:
                 metadata = {"full_result": stamp}
-            self._answer_call(memory, call, text, metadata=metadata)
+            outcome["text"] = text
+            self._answer_call(memory, call, text, metadata=metadata, outcome=outcome)
         return None
 
     def _finish(self, memory, status, state):
@@ -1148,6 +1303,7 @@ class AGENT:
                        desc="Run status for agent: {}".format(self.name))
         memory.set_var("{}_outcome".format(self.name), outcome,
                        desc="Structured outcome for agent: {}".format(self.name))
+        self._observe(memory, "on_stop", status)
         return memory
 
     def __str__(self):

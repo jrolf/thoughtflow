@@ -84,6 +84,40 @@ agent = AGENT(llm=llm, tools=tools, on_event=show)
 
 `params={...}` is sent with every `llm.chat` call. `cancel=event` ends the run with status `cancelled` when the event is set. Clear the event before reusing the agent. An exception raised by `on_event` ends the run with status `error`. These options need native tool calls. `protocol="text"`, `ReactAgent`, and `PlanActAgent` raise `ValueError` if you pass them.
 
+## Hooks
+
+`AGENT(..., hooks={...})` is off until you pass it. Every hook receives `memory` last.
+
+- `build_messages(memory)` replaces the default message list
+- `before_model(messages, params, memory)` returns `None` or `(messages, params)`
+- `after_model(message, memory)` observes the reply
+- `before_tool(call, memory)` returns `None`, a replacement call, or `False` to skip. It runs again for the waiting call when a suspended run resumes.
+- `after_tool(call, outcome, memory)` observes each answer written for one call
+- `on_finish(text, memory)` returns `None` to accept, or a string to refuse and ask again
+- `on_stop(status, memory)` runs after the status is written
+
+A hook that shapes or guards the run fails closed. A hook that only observes is logged if it raises, and the run continues.
+
+Closing thought when the loop ran out of room:
+
+```python
+def close_out(status, memory):
+    if status in ("max_iterations", "budget_exhausted"):
+        closing_thought(memory)
+        memory.set_var("agent_result", memory.get_var("closing_result"))
+
+agent = AGENT(llm=llm, tools=tools, hooks={"on_stop": close_out})
+```
+
+Tool choices as decide events:
+
+```python
+def log_choice(call, outcome, memory):
+    memory.emit("decide", {"choice": call["name"], "alternatives": ["add"], "source": "model"})
+
+agent = AGENT(llm=llm, tools=tools, hooks={"after_tool": log_choice})
+```
+
 ## Capped tool results
 
 `AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.

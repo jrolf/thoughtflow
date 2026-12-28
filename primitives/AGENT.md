@@ -37,6 +37,7 @@ Tool interactions are stored in memory using "action" (the tool request) and "re
 | params | Dict passed to every `llm.chat` call | None (off) |
 | on_event | Callback for stream events; setting it streams the call | None (off) |
 | cancel | `threading.Event` that ends the run as `cancelled` | None (off) |
+| hooks | Dict of loop hooks. See the hooks section below. | None (off) |
 
 ## Native tool calls, governance, and resume
 
