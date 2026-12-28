@@ -415,6 +415,23 @@ This is the foundation of deterministic testing in ThoughtFlow. Provider prompt 
 llm = LLM.cassette("tests/cassettes/hello.json", model_id="openai:gpt-4o", key="sk-...")
 ```
 
+## Scripted test double
+
+Record and replay repeat a real conversation. `ScriptedLLM` is for what a live model will not do on demand, such as a cut-off reply or a 429 followed by success. It serves `chat()` and `call()` from a list, or from a function of `(messages, tools)`, and keeps every request on `llm.calls`.
+
+```python
+from thoughtflow.testing import ScriptedLLM
+
+llm = ScriptedLLM([
+    {"tool_calls": [{"name": "read", "arguments": {"path": "a.py"}}]},
+    {"error": {"status": 429}},
+    {"content": "Done.", "delay_s": 0.2},
+], retry=1)
+memory = AGENT(llm=llm, tools=[read])(memory)
+```
+
+---
+
 ## Design Philosophy
 
 - **One string, one class**: the provider lives in the model ID, not in your architecture

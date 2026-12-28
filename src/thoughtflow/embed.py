@@ -424,7 +424,8 @@ class EMBED:
         Returns:
             list[list[float]]: Embedding vectors ordered by input index.
         """
-        url = "https://api.groq.com/openai/v1/embeddings"
+        base_url = params.get("base_url") or "https://api.groq.com/openai/v1"
+        url = base_url.rstrip("/") + "/embeddings"
         payload = {
             "model": self.model,
             "input": texts,
@@ -454,7 +455,8 @@ class EMBED:
         Returns:
             list[list[float]]: Embedding vectors ordered by input index.
         """
-        url = "https://openrouter.ai/api/v1/embeddings"
+        base_url = params.get("base_url") or "https://openrouter.ai/api/v1"
+        url = base_url.rstrip("/") + "/embeddings"
         payload = {
             "model": self.model,
             "input": texts,

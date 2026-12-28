@@ -169,6 +169,10 @@ A `ChatDialect` holds the part of `chat()` that differs between providers. Timeo
 
 A message may carry `provider_state = {"dialect": name, "data": ...}` (JSON-safe) for things the provider must get back. `AGENT` stores it with tool calls, `MEMORY` returns it in `get_llm_msgs`, and a dialect ignores state that is not its own. Set `supports_chat = True` or `False` on your own client object to tell `AGENT` which protocol to use.
 
+### Testing without a provider
+
+`thoughtflow.testing.ScriptedLLM(script)` is an `LLM` that answers from a list or a function, for errors, delays, cut-off replies, and broken tool arguments. It records each request on `calls`. It is not imported by `import thoughtflow`.
+
 ## Relationship to Other Primitives
 
 LLM is consumed by THOUGHT, AGENT, and CHAT. EMBED mirrors the record/replay seam. See `docs/concepts/llm.md` for the concept guide.
