@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LLM(..., default_params={...})` now sets constructor defaults, the same as passing those names as keywords. Explicit keywords win on conflict. **Upgrade note:** `timeout=`, `api_key=`, `max_retries=`, and `retries=` used to run with the setting ignored or sent to the provider, and now raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option (issue #87).
 
 ### Fixed
+- Stdio MCP servers can no longer hang the caller. Stderr is drained in the background, each stdio request honors `timeout`, and a timeout terminates the subprocess. `MCP.stderr_tail` holds the most recent stderr lines. **Upgrade note:** `timeout` (default 60 seconds) now applies to stdio servers, so a stdio tool call that legitimately runs longer must pass a larger `timeout` or `timeout=None` (issue #86).
 - `MEMORY.get_llm_msgs(format="openai")` now sends `function.arguments` that parse as a JSON object. A tool call cut off mid-reply used to send the truncated `raw_arguments` text, which some providers reject with HTTP 400. The stored event still keeps the raw text and `arguments_error` (issue #84).
 - `LLM.call()`, streaming, and `LLM.chat()` honor `base_url` for `openrouter` and `groq`. Those services used to ignore it and always contact the public endpoint (issue #89).
 

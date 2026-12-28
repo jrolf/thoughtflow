@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import io
 import json
+import subprocess
+import sys
+import time
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -42,6 +45,7 @@ def make_mock_process(responses):
     proc.poll.return_value = None
     proc.stdin = MagicMock()
     proc.stderr = MagicMock()
+    proc.stderr.readline.return_value = b""
 
     # Build stdout as a sequence of response lines
     lines = []
@@ -232,6 +236,7 @@ class TestMCPStdio:
         proc.poll.return_value = None
         proc.stdin = MagicMock()
         proc.stderr = MagicMock()
+        proc.stderr.readline.return_value = b""
 
         # Return init success, then an error for tools/list
         lines = [
@@ -437,4 +442,105 @@ class TestMCPFederationAndErrors:
         mcp = MCP("https://example.com/mcp")
         with pytest.raises(RuntimeError, match="Upstream 503 unavailable"):
             mcp.call_tool("query_metrics", {})
+
+
+def write_fake_server(tmp_path, name, body):
+    """Write a tiny stdio MCP server script and return its path."""
+    path = tmp_path / name
+    path.write_text(body)
+    return path
+
+
+FLOOD_SERVER = '''
+import json
+import sys
+
+sys.stderr.write(("log line\\n" * 40000))
+sys.stderr.flush()
+for raw in sys.stdin:
+    req = json.loads(raw)
+    if "id" not in req:
+        continue
+    method = req.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2024-11-05", "capabilities": {}}
+    elif method == "tools/list":
+        result = {"tools": []}
+    else:
+        result = {}
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}) + "\\n")
+    sys.stdout.flush()
+    sys.stderr.write("after reply\\n")
+    sys.stderr.flush()
+'''
+
+INIT_THEN_HANG = '''
+import json
+import sys
+import time
+
+for raw in sys.stdin:
+    req = json.loads(raw)
+    if req.get("method") == "initialize" and "id" in req:
+        result = {"protocolVersion": "2024-11-05", "capabilities": {}}
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result}) + "\\n")
+        sys.stdout.flush()
+        time.sleep(30)
+'''
+
+NEVER_ANSWERS = '''
+import time
+time.sleep(30)
+'''
+
+EXITS_IMMEDIATELY = '''
+import sys
+sys.exit(0)
+'''
+
+
+class TestMCPStdioTimeouts:
+    """Issue #86: stdio servers must not hang the caller."""
+
+    def test_stderr_flood_still_answers(self, tmp_path):
+        script = write_fake_server(tmp_path, "flood.py", FLOOD_SERVER)
+        with MCP([sys.executable, str(script)], timeout=5) as mcp:
+            tools = mcp.list_tools()
+            assert tools == []
+            assert mcp.stderr_tail
+            assert mcp.stderr_tail.count("\\n") + 1 <= 200
+
+    def test_silent_server_times_out_and_exits(self, tmp_path):
+        script = write_fake_server(tmp_path, "hang.py", INIT_THEN_HANG)
+        mcp = MCP([sys.executable, str(script)], timeout=1)
+        process = mcp._process
+        started = time.monotonic()
+        with pytest.raises(TimeoutError, match="tools/list"):
+            mcp.list_tools()
+        assert time.monotonic() - started < 3
+        assert process.poll() is not None
+        assert mcp._process is None
+
+    def test_initialize_timeout_cleans_up(self, tmp_path):
+        script = write_fake_server(tmp_path, "silent.py", NEVER_ANSWERS)
+        created = []
+        real_popen = subprocess.Popen
+
+        def tracking_popen(*args, **kwargs):
+            process = real_popen(*args, **kwargs)
+            created.append(process)
+            return process
+
+        with patch("subprocess.Popen", side_effect=tracking_popen):
+            with pytest.raises(TimeoutError, match="initialize"):
+                MCP([sys.executable, str(script)], timeout=1)
+        assert created
+        assert created[0].poll() is not None
+
+    def test_server_that_exits_raises_quickly(self, tmp_path):
+        script = write_fake_server(tmp_path, "exit.py", EXITS_IMMEDIATELY)
+        started = time.monotonic()
+        with pytest.raises(RuntimeError):
+            MCP([sys.executable, str(script)], timeout=2)
+        assert time.monotonic() - started < 2
 
