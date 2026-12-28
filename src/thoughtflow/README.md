@@ -39,12 +39,14 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 
 | Module / Subpackage | Exports | Responsibility |
 |---------------------|---------|----------------|
-| `__init__.py` | All 51 public symbols | Single flat namespace (`from thoughtflow import ...`) |
+| `__init__.py` | All public symbols | Single flat namespace (`from thoughtflow import ...`) |
 | `memory.py` | `MEMORY` (`_MemoryScope` via `.scope()`) | Event-sourced state log, causal `_seq` ordering, variable histories, `upsert()` & metadata, `find_vars()`, `>10KB` zlib object store, RAG augments, typed `emit()` events, token-budgeted `get_llm_msgs`, non-destructive `compact()`, `to_json(slim=True)`, `merge()`, atomic `save()`, idempotent `suspend()` / `resolve_suspension()`, and zero-copy multi-party scopes |
 | `message.py` | `Message`, `MessageList`, `normalize_messages` | Optional structured message dataclass supporting `assistant` `tool_calls` and `tool` `tool_call_id` |
 | `llm.py` | `LLM`, `OpenAICompatibleLLM`, `ReplayLLM`, `ReplayMissError` | Multi-provider text generation (`call`), streaming, native `output_schema`, `last_finish_reason`, thread-safe `usage` ledger, `LLM.cassette()`, and `kind='chat'` record/replay |
 | `llm_chat.py` | `ChatError` (+ `LLM.chat` internals) | Structured OpenAI-compatible completion (`content`, separate `reasoning`, native `tool_calls`, `finish_reason`, `usage`), typed SSE stream events, and cross-thread `cancel=` socket shutdown via `http.client` |
 | `llm_dialects.py` | `ChatDialect`, `OpenAIDialect`, `AnthropicDialect`, `GeminiDialect`, `OpenAIResponsesDialect` | The provider-specific half of `LLM.chat` (URL, headers, body, response parsing), including the native Anthropic, Gemini, and Responses protocols |
+| `llm_resilience.py` | Internal helpers | Opt-in retries, deadlines, stall limits, and rejected-parameter stripping |
+| `tokens.py` | `estimate_tokens`, `TokenCalibrator` | Tokenizer-free token estimates, calibrated from real usage |
 | `llm_params.py` | Internal helpers | Unified parameter bucket pipeline (`LLM_RESERVED_KEYS`, `merge_call_params`, `split_call_params`, `normalize_usage`, `normalize_reasoning_params`) |
 | `llm_cache.py` | `cached_system`, `cached_message` | Provider-agnostic prompt-caching message markers and Anthropic `cache_control` wire adapter |
 | `testing.py` | `ScriptedLLM` (import from `thoughtflow.testing`) | A scripted `LLM` test double for errors, delays, cut-off replies, and tool calls |

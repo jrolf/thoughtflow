@@ -195,7 +195,7 @@ class MCP:
             from importlib.metadata import version as _pkg_version
             tf_version = _pkg_version("thoughtflow")
         except Exception:
-            tf_version = "0.3.3"
+            tf_version = "0.3.4"
         return {
             "protocolVersion": protocol_version,
             "capabilities": {},

@@ -93,7 +93,7 @@ supply-chain anxiety. The core library uses only Python's standard library —
 pip install --upgrade thoughtflow
 
 # Pin to a specific version for stability
-pip install thoughtflow==0.3.3
+pip install thoughtflow==0.3.4
 
 # Check your installed version
 python -c "import thoughtflow; print(thoughtflow.__version__)"
@@ -159,6 +159,34 @@ agent = AGENT(llm=llm, tools=[weather_tool, search_tool],
 
 memory = agent(memory)   # same pattern, now with autonomous tool use
 ```
+
+---
+
+## 🎛️ When You Need More
+
+`LLM("openai:gpt-4o", key=api_key).call(messages)` is the whole story until you want something else. Everything below is off until you pass it, and when it is off it does not exist: no extra request, no timer, no retry, no new key on the wire.
+
+```python
+llm = LLM(
+    "openai:gpt-4o", key=api_key,
+    retry=2,              # retry rate limits and server errors
+    deadline_s=60,        # give up on the whole call after this long
+    raise_errors=True,    # raise ChatError in place of returning []
+)
+```
+
+| Option | What it turns on | Default |
+|--------|------------------|---------|
+| `retry`, `deadline_s`, `stall_s` | Retries and time limits | Off |
+| `raise_errors` | Typed exceptions from `call()` | Off |
+| `on_rejected_param="strip_once"` | Drop a parameter the provider refuses, and send again | Off |
+| `prices`, `ledger`, `calibrator` | Cost and token accounting | Off |
+| `profile` | Per-model field names and reasoning formats | Off |
+| `redact` | Clean messages before they are sent | Off |
+| `chat(..., cache="auto")` | Provider prompt caching markers | Off |
+| `api="responses"`, `dialect` | Other chat protocols | Off |
+
+`chat()` also works natively on `anthropic` and `gemini`. Details are in [docs/concepts/llm.md](https://github.com/jrolf/thoughtflow/blob/main/docs/concepts/llm.md).
 
 ---
 
@@ -2492,8 +2520,12 @@ thoughtflow/
 │   ├── __init__.py      # Public API exports
 │   ├── llm.py           # LLM — multi-provider model interface + ReplayLLM
 │   ├── llm_chat.py      # LLM.chat — structured native tool calls, stream events, abort
+│   ├── llm_dialects.py  # LLM.chat protocols: OpenAI, Anthropic, Gemini, Responses
+│   ├── llm_resilience.py # Opt-in retry, deadline, and stall limits
 │   ├── llm_params.py    # Unified model-param pipeline (transport vs wire)
 │   ├── llm_cache.py     # Prompt caching helpers (cached_system, etc.)
+│   ├── tokens.py        # Tokenizer-free token estimates and calibration
+│   ├── testing.py       # ScriptedLLM test double (thoughtflow.testing)
 │   ├── providers/       # GroqLLM, CerebrasLLM, OpenRouterLLM (+ README.md)
 │   ├── embed.py         # EMBED — multi-provider embeddings + ReplayEMBED
 │   ├── dm.py            # DM — multi-provider structured decision models + ReplayDM
@@ -2521,7 +2553,7 @@ thoughtflow/
 │   ├── reference/       # Copy-and-edit agent loop recipes with focused tests
 │   └── serverless/      # Deployable AWS Lambda chat handler
 ├── tests/               # Comprehensive test suite (+ README.md)
-│   ├── unit/            # ~980 fast, zero-network unit tests
+│   ├── unit/            # ~1,300 fast, zero-network unit tests
 │   └── integration/     # Opt-in live provider smoke suites
 ├── docs/                # MkDocs documentation site source
 ├── developer/           # Contributor & maintainer guides (01 ... 21)
