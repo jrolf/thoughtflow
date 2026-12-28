@@ -17,6 +17,8 @@ import json
 from unittest.mock import patch
 
 
+import pytest
+
 from thoughtflow import LLM
 from thoughtflow.llm import OpenAICompatibleLLM
 
@@ -978,3 +980,67 @@ class TestOpenAICompatibleLLM:
 
         request = mock_urlopen.call_args[0][0]
         assert request.full_url == "http://127.0.0.1:8765/v1/chat/completions"
+
+
+class TestLLMConstructorOptions:
+    """Issue #87: default_params= merges, and misnamed client options raise."""
+
+    def test_default_params_dict_merges(self):
+        llm = LLM("openai:gpt-4o", key="k", default_params={"max_tokens": 5})
+        assert llm.default_params["max_tokens"] == 5
+        assert "default_params" not in llm.default_params
+
+    def test_explicit_keyword_wins_over_default_params(self):
+        llm = LLM(
+            "openai:gpt-4o",
+            key="k",
+            default_params={"max_tokens": 5, "temperature": 0.1},
+            max_tokens=9,
+        )
+        assert llm.default_params["max_tokens"] == 9
+        assert llm.default_params["temperature"] == 0.1
+
+    def test_temperature_still_lands_in_default_params(self):
+        llm = LLM("openai:gpt-4o", key="k", temperature=0.2)
+        assert llm.default_params["temperature"] == 0.2
+
+    def test_timeout_raises_with_request_timeout_hint(self):
+        with pytest.raises(ValueError, match="request_timeout"):
+            LLM("openai:gpt-4o", key="k", timeout=3)
+
+    def test_api_key_raises_with_key_hint(self):
+        with pytest.raises(ValueError, match="'key'"):
+            LLM("openai:gpt-4o", api_key="k")
+
+    def test_max_retries_raises(self):
+        with pytest.raises(ValueError, match="no retry option"):
+            LLM("openai:gpt-4o", key="k", max_retries=2)
+
+    def test_retries_raises(self):
+        with pytest.raises(ValueError, match="no retry option"):
+            LLM("openai:gpt-4o", key="k", retries=2)
+
+    def test_misnamed_key_inside_default_params_raises(self):
+        with pytest.raises(ValueError, match="request_timeout"):
+            LLM("openai:gpt-4o", key="k", default_params={"timeout": 3})
+
+    def test_openrouter_accepts_default_params(self):
+        from thoughtflow.providers import OpenRouterLLM
+        llm = OpenRouterLLM(model="a/b", key="k", default_params={"max_tokens": 5})
+        assert llm.default_params["max_tokens"] == 5
+        assert "default_params" not in llm.default_params
+
+    def test_replay_of_a_recorded_exchange_still_constructs(self):
+        from thoughtflow import MEMORY
+        memory = MEMORY()
+        memory.add_exchange(
+            kind="chat",
+            key="abc",
+            service="openai",
+            model="gpt-4o",
+            request={"params": {"temperature": 0.2}},
+            response=["ok"],
+            default_params={"temperature": 0.2},
+        )
+        replay = LLM.replay(memory)
+        assert replay.default_params["temperature"] == 0.2
