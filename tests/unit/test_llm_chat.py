@@ -247,7 +247,7 @@ class TestNonStreaming:
 
     def test_unsupported_service_is_refused(self):
         with pytest.raises(ValueError):
-            LLM("anthropic:claude", key="k").chat([{"role": "user", "content": "x"}])
+            LLM("nosuch:model", key="k").chat([{"role": "user", "content": "x"}])
 
     def test_last_usage_and_on_usage_are_updated(self, provider):
         seen = []
