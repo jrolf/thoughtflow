@@ -1599,7 +1599,7 @@ with MCP("https://my-mcp-server.example.com/mcp", headers={"Authorization": "Bea
 
 ### `AGENT` & `tool_loop` — Governed Write-Ahead Autonomy
 
-AGENT turns an LLM into an autonomous tool-using agent. When paired with an OpenAI-compatible `LLM` (`openai`, `openrouter`, `groq`), AGENT runs a **native write-ahead tool loop** over `LLM.chat()`: assistant `tool_calls` are persisted to `MEMORY` before any tool executes, every `tool_call_id` is answered (even when vetoed or over budget), and interrupted or approval-suspended runs resume directly from the transcript without re-executing completed tools. Models without `chat()` automatically use the text-JSON fallback loop.
+AGENT turns an LLM into an autonomous tool-using agent. When paired with an OpenAI-compatible `LLM` (`openai`, `openrouter`, `groq`, `ollama`), AGENT runs a **native write-ahead tool loop** over `LLM.chat()`: assistant `tool_calls` are persisted to `MEMORY` before any tool executes, every `tool_call_id` is answered (even when vetoed or over budget), and interrupted or approval-suspended runs resume directly from the transcript without re-executing completed tools. Models without `chat()` automatically use the text-JSON fallback loop.
 
 ```python
 from thoughtflow import LLM, MEMORY, TOOL, AGENT, tool_loop

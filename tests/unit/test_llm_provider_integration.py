@@ -7,7 +7,9 @@ reasoning-field fallback, and native provider convenience classes.
 
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
 from unittest.mock import patch
 
 import pytest
@@ -112,6 +114,26 @@ class TestParamPipeline:
         assert payload["think"] == think
         assert "reasoning_effort" not in payload
 
+    @pytest.mark.parametrize("stream", [False, True])
+    @patch("urllib.request.urlopen")
+    def test_ollama_call_uses_custom_ollama_url(self, mock_urlopen, stream):
+        """A remote ollama_url must be the host contacted, and never a body field."""
+        body = json.dumps({"message": {"content": "ok"}, "done": True}).encode("utf-8")
+        mock_urlopen.return_value = io.BytesIO(body)
+        llm = LLM(
+            model_id="ollama:gemma4:12b",
+            key="",
+            ollama_url="http://10.0.0.5:11434/",
+            reasoning_effort="low",
+        )
+        chunks = list(llm.call([{"role": "user", "content": "hi"}], stream=stream))
+        request = mock_urlopen.call_args[0][0]
+        payload = json.loads(request.data.decode("utf-8"))
+        assert chunks == ["ok"]
+        assert request.full_url == "http://10.0.0.5:11434/api/chat"
+        assert "ollama_url" not in payload
+        assert payload["think"] == "low"
+
 
 class TestLastErrorAndUsage:
     """WP-P01 / WP-P22: error and usage visibility."""
@@ -129,6 +151,41 @@ class TestLastErrorAndUsage:
         assert captured.out == ""
         assert llm.last_error is not None
         assert choices == []
+
+    @patch("urllib.request.urlopen")
+    def test_stream_failure_sets_last_error_and_next_success_clears_it(self, mock_urlopen):
+        """Streams end quietly on failure, so last_error is the only signal."""
+        messages = [{"role": "user", "content": "hi"}]
+        rejection = io.BytesIO(b'{"error": "model does not support thinking"}')
+        success = io.BytesIO(b'{"message": {"content": "ok"}, "done": true}\n')
+        mock_urlopen.side_effect = [
+            urllib.error.HTTPError(url="u", code=400, msg="Bad Request", hdrs={}, fp=rejection),
+            urllib.error.URLError("connection refused"),
+            success,
+        ]
+        llm = LLM(model_id="ollama:mistral:7b", key="")
+
+        assert list(llm.call(messages, stream=True)) == []
+        assert "does not support thinking" in llm.last_error
+
+        assert list(llm.call(messages, stream=True)) == []
+        assert "connection refused" in llm.last_error
+
+        assert list(llm.call(messages, stream=True)) == ["ok"]
+        assert llm.last_error is None
+
+    @pytest.mark.parametrize("model_id, body", [
+        ("ollama:m", b'{"message": {"content": "par"}}\n{"error": "runner crashed"}\n'),
+        ("openai:m", b'data: {"choices": [{"delta": {"content": "par"}}]}\n'
+                     b'data: {"error": {"message": "runner crashed"}}\n'),
+    ])
+    @patch("urllib.request.urlopen")
+    def test_error_chunk_inside_stream_sets_last_error(self, mock_urlopen, model_id, body):
+        """A 200 stream that fails midway keeps its partial text and reports why."""
+        mock_urlopen.return_value = io.BytesIO(body)
+        llm = LLM(model_id=model_id, key="k")
+        assert list(llm.call([{"role": "user", "content": "hi"}], stream=True)) == ["par"]
+        assert "runner crashed" in llm.last_error
 
     def test_default_request_timeout_and_unsupported_n_validation(self):
         """Issue #28: default timeout is 120s (None opt-out) and unsupported n raises."""
