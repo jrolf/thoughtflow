@@ -35,7 +35,7 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 | Bucket | Examples | `default_params`? | On wire? |
 |--------|----------|-------------------|----------|
 | Reserved | `request_timeout`, `on_usage`, `record` | No | No |
-| Transport | `base_url`, `extra_headers`, `referer`, `title`, `ollama_url` | Yes | No |
+| Transport | `base_url` (`openai`, `openrouter`, `groq`), `extra_headers`, `referer`, `title`, `ollama_url` | Yes | No |
 | Model | `temperature`, `max_tokens`, `reasoning_effort`, `prompt_cache_key` | Yes | Yes |
 
 ### Common model parameters
@@ -141,7 +141,7 @@ for event in llm.chat(messages, tools=tools, stream=True, cancel=cancel):
         message = event["message"]   # finish_reason is "aborted" if cancel was set
 ```
 
-A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai` (any `base_url`), `openrouter`, `groq`, `ollama`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
+A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai`, `openrouter`, and `groq` (any `base_url`), plus `ollama`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
 
 ## Relationship to Other Primitives
 

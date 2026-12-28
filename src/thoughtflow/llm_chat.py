@@ -103,8 +103,8 @@ def chat_endpoint(service, api_key, transport):
         service (str): ``openai``, ``openrouter``, ``groq``, or ``ollama``.
         api_key (str): Bearer token (unused for local keyless ``ollama``).
         transport (dict): Transport params split out of the call params
-            (``base_url``, ``extra_headers``, ``referer``, ``title``,
-            ``ollama_url``).
+            (``base_url`` for ``openai``, ``openrouter``, and ``groq``;
+            ``extra_headers``, ``referer``, ``title``, ``ollama_url``).
 
     Raises:
         ValueError: For a service this module does not support.
@@ -118,11 +118,13 @@ def chat_endpoint(service, api_key, transport):
         base_url = transport.get("base_url") or "https://api.openai.com/v1"
         url = base_url.rstrip("/") + "/chat/completions"
     elif service == "openrouter":
-        url = "https://openrouter.ai/api/v1/chat/completions"
+        base_url = transport.get("base_url") or "https://openrouter.ai/api/v1"
+        url = base_url.rstrip("/") + "/chat/completions"
         headers["HTTP-Referer"] = transport.get("referer", "https://your-app.com")
         headers["X-Title"] = transport.get("title", "ThoughtFlow")
     elif service == "groq":
-        url = "https://api.groq.com/openai/v1/chat/completions"
+        base_url = transport.get("base_url") or "https://api.groq.com/openai/v1"
+        url = base_url.rstrip("/") + "/chat/completions"
         headers["User-Agent"] = "Groq/Python 0.9.0"
     elif service == "ollama":
         base_url = transport.get("ollama_url") or "http://localhost:11434"
