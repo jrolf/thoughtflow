@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- Merged the finish-reason work from @uhhgxg in #143. The native loop keeps the 0.3.4 contract: finish-reason handling stays off unless `max_length_retries` is set (issue #103).
+
 ## [0.3.4] - 2026-12-28
 
 The provider and request layer. Every new feature is off by default, and two default changes made in 0.3.3 are reversed, so code written for 0.3.2 or 0.3.3 keeps working.

@@ -15,7 +15,7 @@ The core loop runs up to `max_iterations` times. Each iteration:
 1. **Build messages** — System prompt plus conversation history from memory.
 2. **Call the LLM** — With tool schemas in the params (OpenAI-compatible format).
 3. **Parse tool calls** — The response may contain JSON with `tool_calls`, `tool_call`, or a single `name`/`arguments` structure.
-4. **Inspect the finish reason** — A `length` response is not final: cut-off tool calls receive an error without running, and the model gets a bounded continuation retry. A `content_filter` response ends with `{name}_status == "content_filter"`.
+4. **Inspect the finish reason (opt-in)** — The native `chat()` loop records it in `{name}_outcome["finish_reason"]` and by default does not act on it. Set `max_length_retries` to any integer, 0 included, to act on it: a `length` or `max_tokens` reply is then not treated as success, its tool calls are answered with an error and are not run, the partial text stays in `{name}_result`, and the model is asked again up to that many times. A `content_filter` reply stops with that status and also does not run its tool calls. The text protocol never reads it.
 5. **If no tool calls** — Treat a normal response as final. Store it in memory as assistant message and in `{name}_result`. Exit.
 6. **If tool calls exist** — Run `on_tool_call` hook (if set). If it returns False, skip that call. Otherwise execute each tool, add "action" and "result" messages to memory, and repeat from step 1.
 
@@ -29,7 +29,7 @@ Tool interactions are stored in memory using "action" (the tool request) and "re
 | tools | List of TOOL instances | [] |
 | system_prompt | System-level instructions | "You are a helpful assistant." |
 | max_iterations | Max tool-use loop iterations | 10 |
-| max_length_retries | Continuation attempts after an output-limit response | 2 |
+| max_length_retries | Turns on finish-reason handling; extra attempts after a cut-off reply | None (off) |
 | name | Identifier for logging and result storage | "agent" |
 | on_tool_call | Callable(tool_name, arguments) called before each execution; return False to block | None |
 | merge_augments | Fold augmenting memory events into user messages for LLM calls only | False |
