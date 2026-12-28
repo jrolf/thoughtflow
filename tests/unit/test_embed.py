@@ -14,6 +14,7 @@ These tests mock the HTTP layer to test the class logic without making real API 
 from __future__ import annotations
 
 import json
+import random
 from unittest.mock import patch
 
 import pytest
@@ -598,3 +599,43 @@ class TestCosineHelpers:
         hits = cosine_retrieve([1.0, 0.1, 0.0], corpus, top_k=2, min_score=0.5)
         assert [h["item"]["id"] for h in hits] == ["billing", "hybrid"]
         assert hits[0]["score"] > hits[1]["score"] > 0.5
+
+    def test_pure_path_still_ranks_when_numpy_helper_returns_none(self, monkeypatch):
+        from thoughtflow import embed
+        monkeypatch.setattr(embed, "_cosine_scores_numpy", lambda query, vectors: None)
+        corpus = [
+            {"id": "a", "embedding": [1.0, 0.0]},
+            {"id": "b", "embedding": [0.0, 1.0]},
+        ]
+        hits = embed.cosine_retrieve([1.0, 0.0], corpus, top_k=1)
+        assert hits[0]["item"]["id"] == "a"
+
+    def test_numpy_path_matches_pure_path(self, monkeypatch):
+        pytest.importorskip("numpy")
+        from thoughtflow import embed
+        rng = random.Random(7)
+        items = []
+        for _ in range(500):
+            items.append([rng.random(), rng.random(), rng.random()])
+        items.append(list(items[0]))
+        items.append([0.0, 0.0, 0.0])
+        query = [0.2, 0.4, 0.6]
+
+        fast = embed.cosine_retrieve(query, items, top_k=50)
+        fast_five = embed.cosine_retrieve(query, items, top_k=5, min_score=0.1)
+        monkeypatch.setattr(embed, "_cosine_scores_numpy", lambda q, vectors: None)
+        pure = embed.cosine_retrieve(query, items, top_k=50)
+        pure_five = embed.cosine_retrieve(query, items, top_k=5, min_score=0.1)
+        assert [hit["index"] for hit in fast] == [hit["index"] for hit in pure]
+        assert [hit["index"] for hit in fast_five] == [hit["index"] for hit in pure_five]
+        for left, right in zip(fast, pure):
+            assert abs(left["score"] - right["score"]) < 1e-9
+
+    def test_ragged_vectors_fall_back_to_the_pure_path(self):
+        pytest.importorskip("numpy")
+        from thoughtflow.embed import _cosine_scores_numpy, cosine_retrieve
+        items = [[1.0, 0.0]] * 70
+        items[3] = [1.0, 0.0, 0.5]
+        assert _cosine_scores_numpy([1.0, 0.0], items) is None
+        with pytest.raises(ValueError, match="dimension mismatch"):
+            cosine_retrieve([1.0, 0.0], items, top_k=1)

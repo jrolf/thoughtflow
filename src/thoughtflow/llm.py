@@ -29,6 +29,7 @@ import urllib.error
 
 from thoughtflow._util import exchange_key, TRANSPORT_PARAM_KEYS
 from thoughtflow.llm_params import (
+    LLM_MISNAMED_OPTIONS,
     LLM_RESERVED_KEYS,
     merge_call_params,
     split_call_params,
@@ -215,10 +216,27 @@ class LLM:
                 ``'anthropic:claude-3-5-sonnet-20241022'``, ``'ollama:llama3.2'``).
             key (str): Provider API key (not required for local ``ollama``).
             secret (str): Optional secondary credential.
-            **kwargs: Reserved client options (``request_timeout=120``, ``on_usage``,
-                ``record``, ``allow_reasoning_fallback=False``), transport options
-                (``base_url``, ``extra_headers``, ``referer``, ``title``, ``ollama_url``),
-                and default wire model parameters (``temperature``, ``max_tokens``, etc.).
+            **kwargs: Constructor options, split into four groups:
+
+                Reserved client options, never stored in ``default_params`` and
+                never sent on the wire: ``request_timeout`` (default 120),
+                ``on_usage``, ``record``, ``allow_reasoning_fallback``.
+
+                Transport options, kept out of the JSON body: ``base_url``
+                (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
+                ``referer``, ``title``, ``ollama_url``.
+
+                ``default_params``: a dict of defaults merged first. Explicit
+                keywords win when the same name appears in both places.
+
+                Any other keyword is a default wire model parameter
+                (``temperature``, ``max_tokens``, and so on).
+
+                These names raise ``ValueError`` because they are easy to
+                confuse with client options from other libraries:
+                ``timeout`` (use ``request_timeout``), ``api_key`` (use
+                ``key``), ``max_retries``, and ``retries`` (LLM has no retry
+                option).
         """
         # Parse model ID on the first colon so local tags like "ollama:mistral:7b" survive intact
         if ':' not in model_id: model_id = 'openai:gpt-4-turbo'
@@ -249,6 +267,26 @@ class LLM:
             self.on_usage = kwargs.pop('on_usage')
         if 'allow_reasoning_fallback' in kwargs:
             self.allow_reasoning_fallback = bool(kwargs.pop('allow_reasoning_fallback'))
+
+        # default_params= is the natural name for the attribute, so accept it
+        # and merge. Explicit keywords win when both name the same setting.
+        defaults = kwargs.pop('default_params', None)
+        if defaults is not None:
+            if not isinstance(defaults, dict):
+                raise TypeError("default_params must be a dict")
+            for name, value in defaults.items():
+                kwargs.setdefault(name, value)
+
+        # Catch a short list of misspellings. Validating every model parameter
+        # would break whenever a provider adds a new one.
+        for name, right in LLM_MISNAMED_OPTIONS.items():
+            if name not in kwargs:
+                continue
+            if right:
+                hint = " Did you mean {!r}?".format(right)
+            else:
+                hint = " LLM has no retry option."
+            raise ValueError("{!r} is not an LLM option.{}".format(name, hint))
 
         # Model + transport kwargs (transport split out at call time via split_call_params)
         for k, v in kwargs.items():
@@ -1039,7 +1077,9 @@ class LLM:
         return choices
 
     def _call_groq(self, msg_list, params, transport=None):
-        url = "https://api.groq.com/openai/v1/chat/completions"
+        transport = transport or {}
+        base_url = transport.get("base_url") or "https://api.groq.com/openai/v1"
+        url = base_url.rstrip("/") + "/chat/completions"
 
         output_schema = params.pop('_output_schema', None)
         allow_reasoning = params.pop('_allow_reasoning_fallback', self.allow_reasoning_fallback)
@@ -1195,7 +1235,8 @@ class LLM:
         transport = transport or {}
         output_schema = params.pop('_output_schema', None)
         allow_reasoning = params.pop('_allow_reasoning_fallback', self.allow_reasoning_fallback)
-        url = "https://openrouter.ai/api/v1/chat/completions"
+        base_url = transport.get("base_url") or "https://openrouter.ai/api/v1"
+        url = base_url.rstrip("/") + "/chat/completions"
         payload = {
             "model": self.model,
             "messages": self._prepare_messages_for_provider(msg_list),
@@ -1337,14 +1378,16 @@ class LLM:
         if self.service == 'openai':
             url, headers, is_local = self._resolve_openai_transport(transport)
         elif self.service == 'groq':
-            url = "https://api.groq.com/openai/v1/chat/completions"
+            base_url = transport.get("base_url") or "https://api.groq.com/openai/v1"
+            url = base_url.rstrip("/") + "/chat/completions"
             headers = {
                 "Authorization": "Bearer " + self.api_key,
                 "Content-Type": "application/json",
                 "User-Agent": "Groq/Python 0.9.0",
             }
         elif self.service == 'openrouter':
-            url = "https://openrouter.ai/api/v1/chat/completions"
+            base_url = transport.get("base_url") or "https://openrouter.ai/api/v1"
+            url = base_url.rstrip("/") + "/chat/completions"
             headers = {
                 "Authorization": "Bearer " + self.api_key,
                 "Content-Type": "application/json",

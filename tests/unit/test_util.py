@@ -978,3 +978,53 @@ class TestTemplateParityAndHelpers:
         assert ok_short is False and "at least 2" in why_short
 
 
+class TestExtractJson:
+    """Issue #114: public extract_json with prefer first or last."""
+
+    def test_prefer_first_matches_extract_balanced_json(self):
+        from thoughtflow._util import extract_balanced_json, extract_json
+        samples = [
+            'prefix {"a": 1} suffix',
+            'see [1, 2, 3] later',
+            'no json here',
+            '{"outer": {"inner": 1}}',
+        ]
+        for text in samples:
+            assert extract_json(text, prefer="first") == extract_balanced_json(text)
+
+    def test_prefer_last_returns_the_final_verdict(self):
+        from thoughtflow._util import extract_json
+        text = 'draft {"ok": false} then the verdict {"ok": true, "score": 3}'
+        assert extract_json(text, prefer="last") == '{"ok": true, "score": 3}'
+
+    def test_prefer_last_skips_a_brace_inside_a_string(self):
+        from thoughtflow._util import extract_json
+        text = 'note {"msg": "use { here"}'
+        assert extract_json(text, prefer="last") == '{"msg": "use { here"}'
+
+    def test_prefer_last_returns_the_outer_object(self):
+        from thoughtflow._util import extract_json
+        text = 'before {"a": {"b": 1}} after'
+        assert extract_json(text, prefer="last") == '{"a": {"b": 1}}'
+
+    def test_prefer_last_handles_arrays(self):
+        from thoughtflow._util import extract_json
+        text = 'first [1] then [2, 3]'
+        assert extract_json(text, prefer="last") == '[2, 3]'
+
+    def test_no_json_returns_none(self):
+        from thoughtflow._util import extract_json
+        assert extract_json("plain prose", prefer="last") is None
+
+    def test_bad_prefer_raises(self):
+        from thoughtflow._util import extract_json
+        with pytest.raises(ValueError, match="prefer"):
+            extract_json("{}", prefer="middle")
+
+    def test_top_level_exports(self):
+        from thoughtflow import extract_json, cosine_retrieve
+        assert extract_json('{"a": 1}') == '{"a": 1}'
+        hits = cosine_retrieve([1.0, 0.0], [[1.0, 0.0], [0.0, 1.0]], top_k=1)
+        assert hits[0]["index"] == 0
+
+

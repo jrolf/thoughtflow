@@ -401,3 +401,83 @@ class TestMultimodalPassthrough:
         llm.call([{"role": "user", "content": content}])
         payload = json.loads(mock_urlopen.call_args[0][0].data.decode("utf-8"))
         assert payload["messages"][0]["content"] == content
+
+
+OPENAI_SSE = (
+    b'data: {"choices": [{"delta": {"content": "ok"}}]}\n'
+    b"data: [DONE]\n"
+)
+
+
+class TestOpenRouterAndGroqBaseUrl:
+    """Issue #89: base_url must reach OpenRouter and Groq on call, stream, and chat."""
+
+    @pytest.mark.parametrize("service, model, public_url, custom_base", [
+        (
+            "openrouter",
+            "openrouter:openai/gpt-4o-mini",
+            "https://openrouter.ai/api/v1/chat/completions",
+            "https://proxy.example/api/v1",
+        ),
+        (
+            "groq",
+            "groq:openai/gpt-oss-20b",
+            "https://api.groq.com/openai/v1/chat/completions",
+            "https://proxy.example/openai/v1",
+        ),
+    ])
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("slash", ["", "/"])
+    @patch("urllib.request.urlopen")
+    def test_call_uses_custom_base_url(
+        self, mock_urlopen, service, model, public_url, custom_base, stream, slash
+    ):
+        """A custom base_url, with or without a trailing slash, is the host contacted."""
+        if stream:
+            mock_urlopen.return_value = io.BytesIO(OPENAI_SSE)
+        else:
+            mock_urlopen.return_value = MockHTTPResponse(
+                {"choices": [{"message": {"content": "ok"}}]}
+            )
+        llm = LLM(
+            model_id=model,
+            key="k",
+            base_url=custom_base + slash,
+            referer="https://myapp.com",
+            title="My App",
+        )
+        result = llm.call([{"role": "user", "content": "hi"}], stream=stream)
+        if stream:
+            assert list(result) == ["ok"]
+        request = mock_urlopen.call_args[0][0]
+        payload = json.loads(request.data.decode("utf-8"))
+        assert request.full_url == custom_base + "/chat/completions"
+        assert "base_url" not in payload
+        if service == "openrouter":
+            assert request.headers["Http-referer"] == "https://myapp.com"
+            assert request.headers["X-title"] == "My App"
+        else:
+            assert request.headers["User-agent"] == "Groq/Python 0.9.0"
+
+    @pytest.mark.parametrize("model, public_url", [
+        ("openrouter:openai/gpt-4o-mini", "https://openrouter.ai/api/v1/chat/completions"),
+        ("groq:openai/gpt-oss-20b", "https://api.groq.com/openai/v1/chat/completions"),
+    ])
+    @pytest.mark.parametrize("stream", [False, True])
+    @patch("urllib.request.urlopen")
+    def test_call_keeps_public_url_without_base_url(
+        self, mock_urlopen, model, public_url, stream
+    ):
+        """Without base_url, requests still go to the public endpoint."""
+        if stream:
+            mock_urlopen.return_value = io.BytesIO(OPENAI_SSE)
+        else:
+            mock_urlopen.return_value = MockHTTPResponse(
+                {"choices": [{"message": {"content": "ok"}}]}
+            )
+        llm = LLM(model_id=model, key="k")
+        result = llm.call([{"role": "user", "content": "hi"}], stream=stream)
+        if stream:
+            assert list(result) == ["ok"]
+        request = mock_urlopen.call_args[0][0]
+        assert request.full_url == public_url

@@ -93,7 +93,7 @@ supply-chain anxiety. The core library uses only Python's standard library —
 pip install --upgrade thoughtflow
 
 # Pin to a specific version for stability
-pip install thoughtflow==0.3.2
+pip install thoughtflow==0.3.3
 
 # Check your installed version
 python -c "import thoughtflow; print(thoughtflow.__version__)"
@@ -755,6 +755,10 @@ json_string = memory.to_json()  # Returns string if no filename
 # Load from JSON
 memory3 = MEMORY.from_json("state.json")
 memory4 = MEMORY.from_json(json_string)
+
+# Export as a dict when the host record already holds other fields
+record = memory.to_dict()
+memory5 = MEMORY.from_dict(record)
 
 # Export snapshot for cloud sync
 snapshot = memory.snapshot()
@@ -1817,6 +1821,18 @@ replay_dm = DM.replay(memory)
 ---
 
 ## 🔧 Utilities
+
+### `extract_json` - Find JSON Inside Prose
+
+`extract_json(text, prefer="first")` returns the balanced JSON object or array substring, or `None`. Use `prefer="last"` when the verdict is the final JSON value in a reply. It returns text, so call `json.loads` when you need the object. `extract_balanced_json` remains available and matches `prefer="first"`.
+
+```python
+from thoughtflow import extract_json
+import json
+
+reply = 'I considered {"ok": false}. Final verdict: {"ok": true}'
+json.loads(extract_json(reply, prefer="last"))
+```
 
 ### `valid_extract` — Robust LLM Output Parsing
 

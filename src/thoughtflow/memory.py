@@ -470,12 +470,61 @@ class MEMORY:
         return normalized
 
     @staticmethod
+    def _is_json_object(text):
+        """
+        Return True when ``text`` parses as a JSON object.
+
+        Providers require ``function.arguments`` to be a JSON object string.
+        Truncated model output, arrays, and other non-objects fail this check
+        so the wire copy can be replaced without changing what MEMORY stores.
+
+        Args:
+            text: Candidate JSON text. Non-strings return False.
+
+        Returns:
+            bool: True only when ``json.loads`` succeeds and yields a dict.
+
+        Example:
+            >>> MEMORY._is_json_object('{"path": "a.py"}')
+            True
+            >>> MEMORY._is_json_object('{"path": "a.py"')
+            False
+        """
+        if not isinstance(text, str):
+            return False
+        try:
+            parsed = json.loads(text)
+        except (ValueError, TypeError):
+            return False
+        return isinstance(parsed, dict)
+
+    @staticmethod
     def _wire_tool_call(tc, idx=0):
-        """Convert a stored tool_call dict into OpenAI wire format."""
+        """
+        Convert a stored tool_call dict into OpenAI wire format.
+
+        Well-formed calls go out byte for byte as stored. When ``raw_arguments``
+        or a wire-format ``function.arguments`` string is not a JSON object,
+        the wire copy uses the parsed ``arguments`` dict, or ``"{}"`` when that
+        is also unusable. The stored event keeps ``raw_arguments`` and
+        ``arguments_error`` for audit and replay.
+
+        Args:
+            tc (dict): Stored tool call, either ``{id, name, arguments, raw_arguments}``
+                or already in OpenAI wire form with a ``function`` dict.
+            idx (int): Fallback index used when ``id`` is missing.
+
+        Returns:
+            dict: ``{id, type, function: {name, arguments}}`` ready for the provider.
+        """
         if "function" in tc and isinstance(tc["function"], dict):
             fn = dict(tc["function"])
             args = fn.get("arguments", "")
-            if not isinstance(args, str):
+            if isinstance(args, str):
+                # Hand-built or imported transcripts can carry a truncated string.
+                if not MEMORY._is_json_object(args):
+                    fn["arguments"] = "{}"
+            else:
                 fn["arguments"] = json.dumps(args)
             return {
                 "id": tc.get("id") or "call_{}".format(idx),
@@ -483,11 +532,17 @@ class MEMORY:
                 "function": fn,
             }
         raw_args = tc.get("raw_arguments")
-        if raw_args is not None and isinstance(raw_args, str):
+        if isinstance(raw_args, str) and MEMORY._is_json_object(raw_args):
+            # Keep the model's original spacing when the text is already valid.
             args_str = raw_args
         else:
             args_val = tc.get("arguments", {})
-            args_str = args_val if isinstance(args_val, str) else json.dumps(args_val)
+            if isinstance(args_val, str) and MEMORY._is_json_object(args_val):
+                args_str = args_val
+            elif isinstance(args_val, dict):
+                args_str = json.dumps(args_val)
+            else:
+                args_str = "{}"
         return {
             "id": tc.get("id") or "call_{}".format(idx),
             "type": "function",
@@ -2076,18 +2131,15 @@ class MEMORY:
         """Return a deep copy of the MEMORY instance."""
         return copy.deepcopy(self)
 
-    def to_json(self, filename=None, indent=2, slim=False, keep_recent_turns=None):
+    def _export_data(self, slim=False, keep_recent_turns=None):
         """
-        Export memory to JSON format (optionally slimmed for serverless transport).
-        
-        Like DataFrame.to_csv(), this allows saving memory state to a portable
-        JSON format that can be loaded later with from_json(). When ``filename``
-        is provided, writes atomically via a same-directory temporary file plus
-        ``os.replace``.
-        
+        Build the JSON-safe export dict used by ``to_json`` and ``to_dict``.
+
+        The returned dict still shares containers with the live memory when
+        ``slim`` is False. Callers that need an independent snapshot should
+        round-trip it through JSON, which ``to_dict`` does.
+
         Args:
-            filename: If provided, write atomically to file. Otherwise return JSON string.
-            indent: JSON indentation level (default 2, use None for compact).
             slim: When True, strips bookkeeping ``log`` and ``ref`` events (or drops
                 those older than ``keep_recent_turns`` user turns), trims variable
                 history to the latest entry per variable, and garbage-collects
@@ -2095,16 +2147,9 @@ class MEMORY:
             keep_recent_turns: Optional non-negative integer; when provided (with or
                 without ``slim=True``), retains ``log`` and ``ref`` events at or after
                 the N-th most recent ``user`` message and drops older bookkeeping.
-        
+
         Returns:
-            JSON string if filename is None, else None
-        
-        Example:
-            # Save to file atomically
-            memory.to_json('memory_backup.json')
-            
-            # Export lean payload for serverless session store
-            slim_json = memory.to_json(slim=True, indent=None)
+            dict: Export payload with events, objects, variables, and indexes.
         """
         def serialize_var_history(var_dict, latest_only=False):
             """Convert VAR_DELETED sentinel to JSON-safe marker."""
@@ -2215,7 +2260,63 @@ class MEMORY:
             'idx_vars': idx_vars_out,
             'idx_all': idx_all_out,
         }
+        return data
+
+    def to_dict(self, slim=False, keep_recent_turns=None):
+        """
+        Export memory as a plain, JSON-safe dict.
+
+        Hosts that store a session as a larger record can keep this dict
+        beside other fields without a second parse. The returned dict is a
+        snapshot: later writes to the memory do not change it. ``slim`` and
+        ``keep_recent_turns`` match ``to_json``.
+
+        Args:
+            slim: Same meaning as ``to_json``.
+            keep_recent_turns: Same meaning as ``to_json``.
+
+        Returns:
+            dict: JSON-safe export of this memory.
+
+        Example:
+            record = {"memory": memory.to_dict()}
+            restored = MEMORY.from_dict(record["memory"])
+        """
+        data = self._export_data(slim=slim, keep_recent_turns=keep_recent_turns)
+        # Round-trip so the snapshot is JSON-safe and independent of live state.
+        return json.loads(json.dumps(data, ensure_ascii=False))
+
+    def to_json(self, filename=None, indent=2, slim=False, keep_recent_turns=None):
+        """
+        Export memory to JSON format (optionally slimmed for serverless transport).
         
+        Like DataFrame.to_csv(), this allows saving memory state to a portable
+        JSON format that can be loaded later with from_json(). When ``filename``
+        is provided, writes atomically via a same-directory temporary file plus
+        ``os.replace``. The dict form of the same export is ``to_dict``.
+        
+        Args:
+            filename: If provided, write atomically to file. Otherwise return JSON string.
+            indent: JSON indentation level (default 2, use None for compact).
+            slim: When True, strips bookkeeping ``log`` and ``ref`` events (or drops
+                those older than ``keep_recent_turns`` user turns), trims variable
+                history to the latest entry per variable, and garbage-collects
+                unreferenced compressed objects.
+            keep_recent_turns: Optional non-negative integer; when provided (with or
+                without ``slim=True``), retains ``log`` and ``ref`` events at or after
+                the N-th most recent ``user`` message and drops older bookkeeping.
+        
+        Returns:
+            JSON string if filename is None, else None
+        
+        Example:
+            # Save to file atomically
+            memory.to_json('memory_backup.json')
+            
+            # Export lean payload for serverless session store
+            slim_json = memory.to_json(slim=True, indent=None)
+        """
+        data = self._export_data(slim=slim, keep_recent_turns=keep_recent_turns)
         json_str = json.dumps(data, indent=indent, ensure_ascii=False)
         
         if filename:
@@ -2224,33 +2325,29 @@ class MEMORY:
         return json_str
 
     @classmethod
-    def from_json(cls, source):
+    def from_dict(cls, data):
         """
-        Create MEMORY instance from JSON.
-        
-        Like DataFrame.read_csv(), this loads a memory from a JSON file or string
-        that was saved with to_json().
-        
+        Create a MEMORY instance from a dict produced by ``to_dict``.
+
+        The input is deep-copied first, so later edits to the caller dict
+        do not change the new memory. ``from_json`` uses this after parsing.
+
         Args:
-            source: JSON string or filename path
-        
+            data (dict): Export payload from ``to_dict`` or ``json.loads(to_json())``.
+
         Returns:
-            New MEMORY instance
-        
+            MEMORY: A new instance rebuilt from ``data``.
+
+        Raises:
+            TypeError: If ``data`` is not a dict.
+
         Example:
-            # Load from file
-            memory = MEMORY.from_json('memory_backup.json')
-            
-            # Load from JSON string
-            memory = MEMORY.from_json(json_str)
+            restored = MEMORY.from_dict(memory.to_dict())
         """
-        source_path = os.fspath(source) if isinstance(source, os.PathLike) else source
-        if isinstance(source_path, str) and os.path.isfile(source_path):
-            with open(source_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-        else:
-            data = json.loads(source_path)
-        
+        if not isinstance(data, dict):
+            raise TypeError("MEMORY.from_dict expects a dict")
+        data = copy.deepcopy(data)
+
         # Helper to restore VAR_DELETED sentinel
         def deserialize_var_history(var_dict):
             """Convert JSON marker back to VAR_DELETED sentinel."""
@@ -2295,6 +2392,39 @@ class MEMORY:
                 mem.valid_channels.add(ch)
 
         return mem
+
+    @classmethod
+    def from_json(cls, source):
+        """
+        Create MEMORY instance from JSON.
+        
+        Like DataFrame.read_csv(), this loads a memory from a JSON file or string
+        that was saved with to_json(). A dict is also accepted and handed to
+        ``from_dict``.
+        
+        Args:
+            source: JSON string, filename path, or export dict
+        
+        Returns:
+            New MEMORY instance
+        
+        Example:
+            # Load from file
+            memory = MEMORY.from_json('memory_backup.json')
+            
+            # Load from JSON string
+            memory = MEMORY.from_json(json_str)
+        """
+        if isinstance(source, dict):
+            return cls.from_dict(source)
+        source_path = os.fspath(source) if isinstance(source, os.PathLike) else source
+        if isinstance(source_path, str) and os.path.isfile(source_path):
+            with open(source_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+        else:
+            data = json.loads(source_path)
+        return cls.from_dict(data)
+
 
     @classmethod
     def from_events(cls, event_list, memory_id=None, objects=None):

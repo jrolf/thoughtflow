@@ -31,7 +31,7 @@ This is what makes ThoughtFlow systems debuggable and replayable: the memory *is
 
 `add_msg(role, content="", mode='text', channel='unknown', metadata=None, tool_calls=None, tool_call_id=None, name=None)` appends a message event. Roles include `user`, `assistant`, `system`, and `tool` (for native OpenAI/OpenRouter/Groq tool loops), plus ThoughtFlow-internal roles like `action`, `result`, `query`, `reflection`, and `logger`.
 
-Assistant messages may attach structured `tool_calls`, and `tool` messages attach `tool_call_id` (plus optional `name`). Calling `memory.get_llm_msgs(format="openai")` projects a provider-valid OpenAI history while automatically filtering out internal non-OpenAI roles.
+Assistant messages may attach structured `tool_calls`, and `tool` messages attach `tool_call_id` (plus optional `name`). Calling `memory.get_llm_msgs(format="openai")` projects a provider-valid OpenAI history while automatically filtering out internal non-OpenAI roles. If a stored call has truncated `raw_arguments`, the wire copy sends `"{}"` so the next request stays valid JSON, and the stored event still keeps the raw text.
 
 `get_msgs()` retrieves with flexible filtering:
 
@@ -155,6 +155,8 @@ memory.save("state.json")                # atomic JSON export (or slim=True)
 restored = MEMORY.from_json("state.json")
 
 slim_str = memory.to_json(slim=True)     # strips logs/refs & compacts var history
+record = memory.to_dict()               # same export as a dict
+restored = MEMORY.from_dict(record)
 merged = branch_a.merge(branch_b)        # stamp-deduped union + monotonic memory.revision
 
 memory.save("state.pkl")                 # atomic pickle, optionally compressed

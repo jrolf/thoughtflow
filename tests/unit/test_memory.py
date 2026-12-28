@@ -520,6 +520,60 @@ class TestLlmViewAugments:
             memory.add_msg('user', 'hi', tool_calls=[{'id': 'c1', 'name': 'x', 'arguments': {}}])
 
 
+class TestWireToolCallArguments:
+    """Issue #84: truncated tool-call arguments must not go back to the provider as invalid JSON."""
+
+    def test_truncated_raw_arguments_are_sent_as_empty_object(self, memory):
+        """The issue repro: a cut-off write keeps the raw text in MEMORY and sends '{}' on the wire."""
+        truncated = '{"path": "a.py", "content": "def f('
+        memory.add_msg('user', 'go')
+        memory.add_msg('assistant', '', tool_calls=[{
+            'id': 'c1',
+            'name': 'write',
+            'arguments': {},
+            'raw_arguments': truncated,
+            'arguments_error': 'Arguments are not valid JSON',
+        }])
+        memory.add_msg('tool', 'Error: invalid arguments', tool_call_id='c1', name='write')
+
+        wire = memory.get_llm_msgs(format='openai')
+        args = wire[1]['tool_calls'][0]['function']['arguments']
+        assert args == '{}'
+        assert json.loads(args) == {}
+
+        stored = memory.get_msgs(include=['assistant'])[0]['tool_calls'][0]
+        assert stored['raw_arguments'] == truncated
+        assert stored['arguments_error'] == 'Arguments are not valid JSON'
+
+    def test_valid_raw_arguments_keep_original_spacing(self, memory):
+        """A well-formed raw_arguments string is sent unchanged, including unusual spacing."""
+        raw = '{ "path" : "a.py" }'
+        memory.add_msg('assistant', '', tool_calls=[{
+            'id': 'c1',
+            'name': 'read',
+            'arguments': {'path': 'a.py'},
+            'raw_arguments': raw,
+            'arguments_error': None,
+        }])
+        wire = memory.get_llm_msgs(format='openai')
+        assert wire[0]['tool_calls'][0]['function']['arguments'] == raw
+
+    def test_wire_format_truncated_arguments_are_sent_as_empty_object(self, memory):
+        """Imported transcripts that already use the OpenAI function shape get the same guard."""
+        memory.add_msg('assistant', '', tool_calls=[{
+            'id': 'c1',
+            'type': 'function',
+            'function': {
+                'name': 'write',
+                'arguments': '{"path": "a.py", "content": "def f(',
+            },
+        }])
+        wire = memory.get_llm_msgs(format='openai')
+        args = wire[0]['tool_calls'][0]['function']['arguments']
+        assert args == '{}'
+        assert json.loads(args) == {}
+
+
 # ============================================================================
 # Log Operation Tests
 # ============================================================================
@@ -2003,3 +2057,57 @@ class TestToolPairBoundaries:
         loaded.load(json_file)
         assert loaded.get_var('from_a') == 'alpha'
         assert loaded.get_var('from_b') == 'beta'
+
+
+class TestMemoryDictExport:
+    """Issue #111: MEMORY.to_dict and from_dict round-trip without a second parse."""
+
+    def _sample(self):
+        memory = MEMORY()
+        memory.add_msg('user', 'hello')
+        memory.set_var('keep', 'yes')
+        memory.set_var('gone', 'soon')
+        memory.del_var('gone')
+        memory.set_obj('x' * 2000, name='blob')
+        memory.suspend('wait', pending={'x': 1})
+        memory.add_log('note')
+        return memory
+
+    def test_round_trip_messages_vars_objects_and_suspension(self):
+        memory = self._sample()
+        restored = MEMORY.from_dict(memory.to_dict())
+        assert restored.get_msgs()[0]['content'] == 'hello'
+        assert restored.get_var('keep') == 'yes'
+        assert restored.get_var('gone') is None
+        assert restored.get_var('blob') == 'x' * 2000
+        assert restored.is_suspended()
+        assert restored.get_suspension()['pending'] == {'x': 1}
+
+    def test_to_dict_is_json_safe_and_matches_to_json(self):
+        memory = self._sample()
+        exported = memory.to_dict()
+        assert json.loads(json.dumps(exported)) == exported
+        assert json.loads(memory.to_json()) == memory.to_dict()
+        assert json.loads(memory.to_json(slim=True)) == memory.to_dict(slim=True)
+        assert json.loads(memory.to_json(keep_recent_turns=1)) == memory.to_dict(keep_recent_turns=1)
+
+    def test_snapshot_and_load_are_independent(self):
+        memory = self._sample()
+        snapshot = memory.to_dict()
+        memory.add_msg('user', 'later')
+        assert snapshot['events'] != memory.to_dict()['events']
+
+        loaded = MEMORY.from_dict(snapshot)
+        snapshot['id'] = 'changed'
+        assert loaded.id != 'changed'
+
+    def test_from_json_accepts_a_dict(self):
+        memory = self._sample()
+        restored = MEMORY.from_json(memory.to_dict())
+        assert restored.get_var('keep') == 'yes'
+
+    def test_to_json_file_output_is_unchanged(self, tmp_path):
+        memory = self._sample()
+        path = tmp_path / 'state.json'
+        memory.to_json(path)
+        assert path.read_text(encoding='utf-8') == memory.to_json()

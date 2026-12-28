@@ -14,9 +14,13 @@ json, threading) — no third-party MCP SDK required.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
+import queue
 import subprocess
+import threading
+import time
 import urllib.request
 import urllib.error
 
@@ -71,8 +75,9 @@ class MCP:
             headers (dict, optional): Extra HTTP headers sent with every request
                 to an HTTP server (for example an Authorization header). Ignored
                 for stdio servers.
-            timeout (float, optional): Seconds to wait for each HTTP request
-                (default 60). Ignored for stdio servers.
+            timeout (float, optional): Seconds to wait for each request on
+                both transports (default 60). Pass ``None`` to wait forever
+                on stdio. A stdio timeout terminates the subprocess.
             prefix (str, optional): Optional namespace prefix prepended to
                 discovered ``TOOL.name`` values (e.g. ``'metrics__'``) so tools
                 from multiple federated MCP servers do not collide, while still
@@ -85,6 +90,8 @@ class MCP:
         self._env = env
         self._headers = dict(headers or {})
         self._timeout = timeout
+        self._stdout_queue = None
+        self._stderr_lines = collections.deque(maxlen=200)
 
         # Auto-detect transport
         if isinstance(server, str) and (
@@ -122,21 +129,88 @@ class MCP:
             stderr=subprocess.PIPE,
             env=env,
         )
+        self._start_stdio_readers(self._process)
 
-        # Send the initialize handshake
+        # Send the initialize handshake. If it fails, close the subprocess
+        # so a hung or crashed server does not leak a process.
         try:
-            from importlib.metadata import version as _pkg_version
-            tf_version = _pkg_version("thoughtflow")
-        except Exception:
-            tf_version = "0.3.2"
-        self._jsonrpc_call("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "thoughtflow", "version": tf_version},
-        })
+            try:
+                from importlib.metadata import version as _pkg_version
+                tf_version = _pkg_version("thoughtflow")
+            except Exception:
+                tf_version = "0.3.3"
+            self._jsonrpc_call("initialize", {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "thoughtflow", "version": tf_version},
+            })
 
-        # Send initialized notification (no response expected)
-        self._jsonrpc_notify("notifications/initialized", {})
+            # Send initialized notification (no response expected)
+            self._jsonrpc_notify("notifications/initialized", {})
+        except Exception:
+            self.close()
+            raise
+
+    def _start_stdio_readers(self, process):
+        """
+        Drain stdout and stderr on daemon threads.
+
+        stdout lines go into a queue so ``_stdio_call`` can wait with a
+        timeout. stderr is kept in a bounded buffer for ``stderr_tail``.
+        The process and queue are passed in so ``close()`` clearing
+        ``self._process`` cannot race the readers.
+        """
+        self._stdout_queue = queue.Queue()
+        stdout_queue = self._stdout_queue
+        stderr_lines = self._stderr_lines
+
+        def read_stdout():
+            """Copy stdout lines into the queue, then signal EOF."""
+            try:
+                for raw in iter(process.stdout.readline, b""):
+                    stdout_queue.put(raw)
+            except Exception:
+                pass
+            stdout_queue.put(None)
+
+        def read_stderr():
+            """Keep the most recent stderr lines for diagnosis."""
+            try:
+                for raw in iter(process.stderr.readline, b""):
+                    if isinstance(raw, bytes):
+                        text = raw.decode("utf-8", errors="replace").strip()
+                    elif isinstance(raw, str):
+                        text = raw.strip()
+                    else:
+                        break
+                    if text:
+                        stderr_lines.append(text)
+            except Exception:
+                pass
+
+        threading.Thread(target=read_stdout, daemon=True).start()
+        threading.Thread(target=read_stderr, daemon=True).start()
+
+    def _stderr_hint(self):
+        """Return the last few stderr lines, or an empty string."""
+        if not self._stderr_lines:
+            return ""
+        recent = list(self._stderr_lines)[-5:]
+        return " Server stderr: " + " | ".join(recent)
+
+    @property
+    def stderr_tail(self):
+        """
+        Recent stderr text from a stdio server.
+
+        Returns an empty string for HTTP servers or when the server has
+        written nothing. At most the last 200 lines are kept.
+
+        Example:
+            >>> mcp.stderr_tail
+            'server started'
+        """
+        return "\n".join(self._stderr_lines)
 
     def _next_id(self):
         """Generate the next JSON-RPC request ID."""
@@ -198,6 +272,7 @@ class MCP:
 
         Raises:
             RuntimeError: If the server returns an error or the process is dead.
+            TimeoutError: If the server does not answer within ``timeout``.
         """
         if not self._process or self._process.poll() is not None:
             raise RuntimeError("MCP stdio process is not running.")
@@ -215,13 +290,17 @@ class MCP:
         self._process.stdin.write(line.encode("utf-8"))
         self._process.stdin.flush()
 
+        deadline = None
+        if self._timeout is not None:
+            deadline = time.monotonic() + self._timeout
+
         # Read lines until we get our response
         while True:
-            raw_line = self._process.stdout.readline()
-            if not raw_line:
-                raise RuntimeError("MCP server closed stdout unexpectedly.")
-
-            raw_line = raw_line.decode("utf-8").strip()
+            raw_line = self._read_stdout_line(method, deadline)
+            if isinstance(raw_line, bytes):
+                raw_line = raw_line.decode("utf-8").strip()
+            else:
+                raw_line = str(raw_line).strip()
             if not raw_line:
                 continue
 
@@ -241,6 +320,47 @@ class MCP:
                         err.get("message", "Unknown"), err.get("code", "?")
                     ))
                 return response.get("result", {})
+
+    def _read_stdout_line(self, method, deadline):
+        """
+        Take the next stdout line, honoring the call deadline.
+
+        Args:
+            method (str): JSON-RPC method name, used in the timeout message.
+            deadline (float or None): ``time.monotonic`` deadline, or None to wait.
+
+        Returns:
+            bytes: One stdout line.
+
+        Raises:
+            TimeoutError: If the deadline passes first.
+            RuntimeError: If the server closed stdout.
+        """
+        if deadline is None:
+            raw_line = self._stdout_queue.get()
+        else:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.close()
+                raise TimeoutError(
+                    "MCP server did not answer {!r} within {} seconds.{}".format(
+                        method, self._timeout, self._stderr_hint()
+                    )
+                )
+            try:
+                raw_line = self._stdout_queue.get(timeout=remaining)
+            except queue.Empty:
+                self.close()
+                raise TimeoutError(
+                    "MCP server did not answer {!r} within {} seconds.{}".format(
+                        method, self._timeout, self._stderr_hint()
+                    )
+                )
+        if raw_line is None:
+            raise RuntimeError(
+                "MCP server closed stdout unexpectedly.{}".format(self._stderr_hint())
+            )
+        return raw_line
 
     def _http_call(self, method, params=None):
         """
@@ -426,19 +546,29 @@ class MCP:
         For stdio transport, terminates the subprocess. For HTTP transport,
         this is a no-op (HTTP is stateless).
         """
-        if self._process:
+        process = self._process
+        if process:
             try:
-                self._process.stdin.close()
+                process.stdin.close()
             except Exception:
                 pass
             try:
-                self._process.terminate()
-                self._process.wait(timeout=5)
+                process.terminate()
+                process.wait(timeout=5)
             except Exception:
                 try:
-                    self._process.kill()
+                    process.kill()
                 except Exception:
                     pass
+            # Closing the pipes unblocks the reader threads.
+            try:
+                process.stdout.close()
+            except Exception:
+                pass
+            try:
+                process.stderr.close()
+            except Exception:
+                pass
             self._process = None
 
     def __enter__(self):

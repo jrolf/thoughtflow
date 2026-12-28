@@ -51,7 +51,7 @@ from thoughtflow.llm import LLM, OpenAICompatibleLLM, ReplayLLM, ReplayMissError
 from thoughtflow.llm_chat import ChatError
 from thoughtflow.llm_cache import cached_system, cached_message
 from thoughtflow.providers import GroqLLM, CerebrasLLM, OpenRouterLLM
-from thoughtflow.embed import EMBED, ReplayEMBED
+from thoughtflow.embed import EMBED, ReplayEMBED, cosine_similarity, cosine_retrieve
 from thoughtflow.dm import DM, ReplayDM, DecisionError
 from thoughtflow.memory import MEMORY
 from thoughtflow.thought import THOUGHT
@@ -97,6 +97,7 @@ from thoughtflow._util import (
     construct_prompt,
     construct_msgs,
     valid_extract,
+    extract_json,
     ValidExtractError,
     TemplateRenderError,
 )
@@ -113,7 +114,7 @@ try:
 
     __version__ = _get_version("thoughtflow")
 except Exception:
-    __version__ = "0.3.2"
+    __version__ = "0.3.3"
 
 # Public API
 __all__ = [
@@ -130,6 +131,8 @@ __all__ = [
     "cached_message",
     "EMBED",
     "ReplayEMBED",
+    "cosine_similarity",
+    "cosine_retrieve",
     "DM",
     "ReplayDM",
     "DecisionError",
@@ -178,6 +181,7 @@ __all__ = [
     "construct_prompt",
     "construct_msgs",
     "valid_extract",
+    "extract_json",
     "ValidExtractError",
     "TemplateRenderError",
     # Types

@@ -52,14 +52,14 @@ Switching providers is a one-line change. Everything built on top of the LLM —
 
 ## Parameters and Defaults
 
-Constructor kwargs become defaults applied to every call. Per-call `params` override them. The merged result is always available on `last_params`.
+Constructor kwargs become defaults applied to every call. Per-call `params` override them. The merged result is always available on `last_params`. You can also pass those defaults as `default_params={...}`; an explicit keyword wins when both name the same setting. `timeout`, `api_key`, `max_retries`, and `retries` raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option.
 
 ### Param buckets
 
 | Bucket | Examples | Sent on wire? | In replay key? |
 |--------|----------|---------------|----------------|
 | **Model** | `temperature`, `max_tokens`, `reasoning_effort`, `prompt_cache_key` | Yes | Yes |
-| **Transport** | `base_url`, `extra_headers`, `referer`, `title`, `ollama_url`, `account_id` | No (headers/URL only) | No |
+| **Transport** | `base_url` (`openai`, `openrouter`, `groq`), `extra_headers`, `referer`, `title`, `ollama_url`, `account_id` | No (headers/URL only) | No |
 | **Reserved** | `request_timeout`, `on_usage`, `record`, `allow_reasoning_fallback` | No | No |
 
 ```python
@@ -134,7 +134,7 @@ By default, `LLM.call()` never prints HTTP errors to stdout and never falls back
 
 ## Structured Chat (`LLM.chat`)
 
-While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai` with any `base_url`, `openrouter`, `groq`, `ollama`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
+While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai`, `openrouter`, and `groq` with any `base_url`, plus `ollama`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
 
 ```python
 import threading
@@ -237,7 +237,7 @@ llm = OpenAICompatibleLLM(
 )
 ```
 
-`base_url` works with vLLM, llama.cpp, LM Studio, MLX, and anything else that speaks the OpenAI chat completions protocol. Use `extra_headers` to add custom headers (e.g. for a proxy in front of the server).
+`base_url` works with vLLM, llama.cpp, LM Studio, MLX, and anything else that speaks the OpenAI chat completions protocol. It also redirects `openrouter` and `groq` traffic through a proxy or gateway, while keeping that service's headers. Use `extra_headers` to add custom headers (e.g. for a proxy in front of the server).
 
 ---
 

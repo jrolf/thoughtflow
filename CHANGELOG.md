@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-27
+
+### Added
+- `MEMORY.to_dict()` and `MEMORY.from_dict()` export and rebuild a memory as a plain dict. `to_json` and `from_json` keep their current behavior, and `slim` and `keep_recent_turns` work on `to_dict` too (issue #111).
+- `extract_json(text, prefer="first")` is a public helper that returns a JSON object or array substring from surrounding text. `prefer="last"` returns the final value. `cosine_retrieve` and `cosine_similarity` are exported from `thoughtflow` (issue #114).
+
+### Changed
+- `cosine_retrieve` uses NumPy when it is importable and there are at least 64 items. Results match the pure Python path, and NumPy is never required (issue #114).
+- `LLM(..., default_params={...})` now sets constructor defaults, the same as passing those names as keywords. Explicit keywords win on conflict. **Upgrade note:** `timeout=`, `api_key=`, `max_retries=`, and `retries=` used to run with the setting ignored or sent to the provider, and now raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option (issue #87).
+
+### Fixed
+- Stdio MCP servers can no longer hang the caller. Stderr is drained in the background, each stdio request honors `timeout`, and a timeout terminates the subprocess. `MCP.stderr_tail` holds the most recent stderr lines. **Upgrade note:** `timeout` (default 60 seconds) now applies to stdio servers, so a stdio tool call that legitimately runs longer must pass a larger `timeout` or `timeout=None` (issue #86).
+- `MEMORY.get_llm_msgs(format="openai")` now sends `function.arguments` that parse as a JSON object. A tool call cut off mid-reply used to send the truncated `raw_arguments` text, which some providers reject with HTTP 400. The stored event still keeps the raw text and `arguments_error` (issue #84).
+- `LLM.call()`, streaming, and `LLM.chat()` honor `base_url` for `openrouter` and `groq`. Those services used to ignore it and always contact the public endpoint (issue #89).
+
 ## [0.3.2] - 2026-12-27
 
 Thanks to Cortland (@cmgoffena13), whose pull requests and reports shaped most of this release.
@@ -311,7 +326,8 @@ grown from MEMORY itself, with zero new concepts.
 ---
 
 <!-- Release links -->
-[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jrolf/thoughtflow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jrolf/thoughtflow/compare/v0.2.5...v0.3.0
