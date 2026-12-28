@@ -98,7 +98,7 @@ class AGENT:
         budget=None,
         checkpoint=None,
         protocol="auto",
-        max_length_retries=0,
+        max_length_retries=None,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -129,14 +129,17 @@ class AGENT:
                 (JSON tool calls parsed from ``llm.call`` text), or ``"auto"``
                 (native when the llm has ``chat``, otherwise text). Governance
                 options need the native protocol.
-            max_length_retries (int): Extra native-loop attempts after a reply
-                is cut off at the output limit. Defaults to 0, so existing runs
-                do not spend extra model calls. Tool calls from a cut-off reply
-                are never executed, even when this is 0.
+            max_length_retries (int, optional): Turns on finish-reason handling
+                in the native loop. With the default ``None`` the loop does not
+                act on ``finish_reason``. Any integer, 0 included, stops on a
+                content filter and treats a reply cut off at the output limit
+                as incomplete: its tool calls are not run, and the model is
+                asked again up to this many times. The reason is recorded in
+                ``{name}_outcome["finish_reason"]`` either way.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
-        if (
+        if max_length_retries is not None and (
             not isinstance(max_length_retries, int)
             or isinstance(max_length_retries, bool)
             or max_length_retries < 0
@@ -505,8 +508,15 @@ class AGENT:
             finish_reason = message.get("finish_reason")
             if isinstance(finish_reason, str):
                 finish_reason = finish_reason.lower()
+            else:
+                finish_reason = None
+            state["finish_reason"] = finish_reason
 
-            if finish_reason == "content_filter":
+            # Acting on the reason is opt-in; without max_length_retries the
+            # reply is handled by what it contains, whatever stopped it
+            handles_finish = self.max_length_retries is not None
+
+            if handles_finish and finish_reason == "content_filter":
                 self._store_unrun_calls(memory, content, calls, _FILTERED_TOOL_ERROR)
                 if content:
                     memory.set_var(
@@ -516,7 +526,7 @@ class AGENT:
                 status = "content_filter"
                 break
 
-            if finish_reason in _CUT_OFF_REASONS:
+            if handles_finish and finish_reason in _CUT_OFF_REASONS:
                 self._store_unrun_calls(memory, content, calls, _TRUNCATED_TOOL_ERROR)
                 state["length_hits"] += 1
                 if not calls:
@@ -586,7 +596,7 @@ class AGENT:
         state = {
             "model_calls": 0, "tool_calls": 0, "total_tokens": 0,
             "prompt_tokens": 0, "completion_tokens": 0, "vetoed": 0,
-            "length_hits": 0, "error": None,
+            "length_hits": 0, "error": None, "finish_reason": None,
         }
         prior = memory.get_var("{}_outcome".format(self.name)) or {}
         if prior.get("status") == "suspended":
@@ -817,7 +827,7 @@ def tool_loop(
     decision=None,
     name="agent",
     max_iterations=10,
-    max_length_retries=0,
+    max_length_retries=None,
 ):
     """
     Run a governed, write-ahead tool loop in one call.
@@ -827,8 +837,9 @@ def tool_loop(
     rehydrated MEMORY to resume a run that suspended for approval.
 
     Args:
-        max_length_retries (int): Extra attempts after a cut-off reply.
-            Defaults to 0.
+        max_length_retries (int, optional): Extra attempts after a cut-off
+            reply. ``None`` (default) leaves finish reasons unhandled; see
+            ``AGENT``.
 
     Returns:
         MEMORY: The updated memory; read ``{name}_status`` and ``{name}_outcome``.

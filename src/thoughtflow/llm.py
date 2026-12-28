@@ -24,6 +24,7 @@ import json
 import os
 import tempfile
 import threading
+import warnings
 import urllib.request
 import urllib.error
 
@@ -232,11 +233,13 @@ class LLM:
                 Any other keyword is a default wire model parameter
                 (``temperature``, ``max_tokens``, and so on).
 
-                These names raise ``ValueError`` because they are easy to
+                These names emit a ``UserWarning`` because they are easy to
                 confuse with client options from other libraries:
                 ``timeout`` (use ``request_timeout``), ``api_key`` (use
                 ``key``), ``max_retries``, and ``retries`` (LLM has no retry
-                option).
+                option). ``api_key`` is then discarded so a secret never
+                reaches a request body. The others are kept as ordinary
+                defaults, as in earlier releases.
         """
         # Parse model ID on the first colon so local tags like "ollama:mistral:7b" survive intact
         if ':' not in model_id: model_id = 'openai:gpt-4-turbo'
@@ -286,7 +289,13 @@ class LLM:
                 hint = " Did you mean {!r}?".format(right)
             else:
                 hint = " LLM has no retry option."
-            raise ValueError("{!r} is not an LLM option.{}".format(name, hint))
+            warnings.warn(
+                "{!r} is not an LLM option.{}".format(name, hint),
+                UserWarning,
+                stacklevel=2,
+            )
+            if name == "api_key":
+                del kwargs[name]
 
         # Model + transport kwargs (transport split out at call time via split_call_params)
         for k, v in kwargs.items():
