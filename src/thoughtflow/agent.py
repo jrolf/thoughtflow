@@ -15,6 +15,7 @@ parts of the loop to implement different agentic methodologies.
 
 from __future__ import annotations
 
+import collections
 import copy
 import json
 import re
@@ -240,6 +241,9 @@ class AGENT:
             self._loop_options["cancel"] = cancel
         if hooks is not None:
             self._loop_options["hooks"] = self._checked_hooks(hooks)
+        # deque append and popleft are atomic, so post() needs no lock.
+        # A lock would also stop the agent from being copied.
+        self._inbox = collections.deque()
 
     def _governed(self):
         """True when any governance option needs the native protocol."""
@@ -347,6 +351,50 @@ class AGENT:
             )
         return False
 
+    def post(self, text, source="user"):
+        """
+        Queue a message for the next model call.
+
+        Safe to call from another thread while the agent is running. Posts
+        that arrive after the last model call wait for the next run.
+
+        Args:
+            text: Message text.
+            source (str): Who sent it. ``"user"`` is the default. Any other
+                source marks the delivered message as internal.
+
+        Example:
+            >>> agent = AGENT(llm=None)
+            >>> agent.post("Use the other file.")
+        """
+        self._inbox.append({"text": str(text), "source": str(source)})
+
+    def _deliver_posts(self, memory):
+        """
+        Deliver every waiting post as one user message.
+
+        Does nothing when the inbox is empty, so a plain run writes no extra
+        message and no emit.
+        """
+        items = []
+        while True:
+            try:
+                items.append(self._inbox.popleft())
+            except IndexError:
+                break
+        if not items:
+            return
+        texts = []
+        sources = []
+        for item in items:
+            texts.append(item["text"])
+            sources.append(item["source"])
+        metadata = {"inbox": sources}
+        if "user" not in sources:
+            metadata["internal"] = True
+        memory.add_msg("user", "\n\n".join(texts), metadata=metadata)
+        memory.emit("notices_delivered", {"agent": self.name, "count": len(items)})
+
     def _cancel_set(self):
         """True when the caller set a cancel event and that event is set."""
         cancel = self._loop_options.get("cancel")
@@ -416,6 +464,7 @@ class AGENT:
 
         for _ in range(self.max_iterations):
             self.iteration_count += 1
+            self._deliver_posts(memory)
 
             messages = self._build_messages(memory)
             params = self._build_params()
@@ -697,6 +746,7 @@ class AGENT:
             iterations += 1
             self.iteration_count = iterations
             self._maybe_warn(memory, state, iterations)
+            self._deliver_posts(memory)
 
             try:
                 messages = self._native_messages(memory)

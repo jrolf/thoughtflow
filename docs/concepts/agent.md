@@ -124,6 +124,10 @@ agent = AGENT(llm=llm, tools=tools, hooks={"after_tool": log_choice})
 
 `budget={"warn_at": 0.85}` adds one internal notice when any set limit is nearly used, and one notice before the last allowed model call. Without `warn_at`, no notice is added.
 
+## Talking to a running agent
+
+`agent.post(text)` queues a message. Before each model call, everything waiting is delivered as one user message. A post whose source is not `user` is marked internal. A post that arrives after the last model call waits for the next run. `PlanActAgent` does not deliver posts.
+
 ## Capped tool results
 
 `AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.

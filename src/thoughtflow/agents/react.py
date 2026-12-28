@@ -176,6 +176,7 @@ Available tools: {tool_list}
 
         for _ in range(self.max_iterations):
             self.iteration_count += 1
+            self._deliver_posts(memory)
 
             messages = self._build_messages(memory)
             params = self._build_params()
