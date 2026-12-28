@@ -161,6 +161,12 @@ class TestOllamaChatEndpoint:
         LLM("ollama:test-model", key="", ollama_url=host).chat(history, tools=TOOLS)
         assert provider.bodies[0]["messages"] == history
 
+    def test_ollama_chat_sends_reasoning_effort(self, provider):
+        host = provider.base_url.rsplit("/v1", 1)[0]
+        llm = LLM("ollama:test-model", key="", ollama_url=host, reasoning_effort="none")
+        llm.chat([{"role": "user", "content": "go"}])
+        assert provider.bodies[0]["reasoning_effort"] == "none"
+
 
 class TestNonStreaming:
     def test_returns_full_message_with_native_tool_call(self, provider):

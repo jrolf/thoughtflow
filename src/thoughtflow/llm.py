@@ -34,6 +34,7 @@ from thoughtflow.llm_params import (
     split_call_params,
     normalize_usage,
     normalize_reasoning_params,
+    ollama_native_think,
     build_gemini_generation_config,
     pick_anthropic_wire_params,
 )
@@ -1140,6 +1141,7 @@ class LLM:
         """
         output_schema = params.pop('_output_schema', None)
         params.pop('_allow_reasoning_fallback', None)
+        ollama_native_think(params)
         base_url = params.get("ollama_url", "http://localhost:11434")
         url = base_url.rstrip('/') + "/api/chat"
         payload = {
@@ -1250,6 +1252,7 @@ class LLM:
                 "X-Title": transport.get("title", "ThoughtFlow"),
             }
         elif self.service == 'ollama':
+            ollama_native_think(params)
             base_url = params.get("ollama_url", "http://localhost:11434")
             url = base_url.rstrip('/') + "/api/chat"
             headers = {"Content-Type": "application/json"}
