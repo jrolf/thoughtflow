@@ -154,6 +154,21 @@ for event in llm.chat(messages, tools=tools, stream=True, cancel=cancel):
 
 A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai`, `openrouter`, and `groq` (any `base_url`), plus `ollama`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
 
+### Chat dialects
+
+A `ChatDialect` holds the part of `chat()` that differs between providers. Timeouts, retries, cancel, recording, and usage stay in `LLM`. Pass one as `LLM(dialect=...)` to talk to a protocol ThoughtFlow does not know; it then works with any service name, and `AGENT` uses native tool calls with that client.
+
+| Member | Contract |
+|--------|----------|
+| `name` | Short string that tags this dialect's `provider_state` |
+| `build_request(llm, messages, tools, wire, transport, stream)` | Returns `(url, headers, payload)` |
+| `new_state()` | A dict with at least `content`, `reasoning`, `tool_calls`, `finish_reason` |
+| `feed(state, chunk, whole)` | Folds one parsed JSON object in; returns stream events |
+| `finish(llm, state, aborted)` | Returns the message dict |
+| `read_response(llm, response)` | Optional override for non-streaming bodies |
+
+A message may carry `provider_state = {"dialect": name, "data": ...}` (JSON-safe) for things the provider must get back. `AGENT` stores it with tool calls, `MEMORY` returns it in `get_llm_msgs`, and a dialect ignores state that is not its own. Set `supports_chat = True` or `False` on your own client object to tell `AGENT` which protocol to use.
+
 ## Relationship to Other Primitives
 
 LLM is consumed by THOUGHT, AGENT, and CHAT. EMBED mirrors the record/replay seam. See `docs/concepts/llm.md` for the concept guide.

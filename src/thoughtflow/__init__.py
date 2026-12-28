@@ -51,6 +51,7 @@ from thoughtflow.llm import LLM, OpenAICompatibleLLM, ReplayLLM, ReplayMissError
 from thoughtflow.llm_params import standard_usage
 from thoughtflow.tokens import TokenCalibrator, estimate_tokens
 from thoughtflow.llm_chat import ChatError, LLMError, drop_private_keys
+from thoughtflow.llm_dialects import ChatDialect
 from thoughtflow.llm_cache import cached_system, cached_message, apply_cache_markers
 from thoughtflow.providers import GroqLLM, CerebrasLLM, OpenRouterLLM
 from thoughtflow.embed import EMBED, ReplayEMBED, cosine_similarity, cosine_retrieve
@@ -138,6 +139,7 @@ __all__ = [
     "cached_message",
     "apply_cache_markers",
     "drop_private_keys",
+    "ChatDialect",
     "EMBED",
     "ReplayEMBED",
     "cosine_similarity",

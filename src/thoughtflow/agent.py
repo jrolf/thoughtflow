@@ -174,7 +174,11 @@ class AGENT:
             return True
         if self.protocol == "text":
             return False
-        if self.llm is not None and callable(getattr(self.llm, "chat", None)):
+        # A client may answer for itself; only a real True or False counts
+        supports = getattr(self.llm, "supports_chat", None)
+        if supports is True:
+            return True
+        if supports is not False and callable(getattr(self.llm, "chat", None)):
             # ThoughtFlow's LLM has chat() for every service, but only some
             # services support it; unknown custom objects with chat() are trusted.
             service = getattr(self.llm, "service", None)
@@ -517,7 +521,8 @@ class AGENT:
             handles_finish = self.max_length_retries is not None
 
             if handles_finish and finish_reason == "content_filter":
-                self._store_unrun_calls(memory, content, calls, _FILTERED_TOOL_ERROR)
+                self._store_unrun_calls(
+                    memory, content, calls, _FILTERED_TOOL_ERROR, self._provider_state_of(message))
                 if content:
                     memory.set_var(
                         "{}_result".format(self.name), content,
@@ -527,7 +532,8 @@ class AGENT:
                 break
 
             if handles_finish and finish_reason in _CUT_OFF_REASONS:
-                self._store_unrun_calls(memory, content, calls, _TRUNCATED_TOOL_ERROR)
+                self._store_unrun_calls(
+                    memory, content, calls, _TRUNCATED_TOOL_ERROR, self._provider_state_of(message))
                 state["length_hits"] += 1
                 if not calls:
                     memory.set_var(
@@ -556,7 +562,7 @@ class AGENT:
             for idx, call in enumerate(calls):
                 if not call.get("id"):
                     call["id"] = "call_{}_{}".format(stamp, idx)
-            memory.add_msg("assistant", content, tool_calls=calls)
+            memory.add_msg("assistant", content, tool_calls=calls, **self._provider_state_of(message))
             self._run_checkpoint(memory)
             if self._over_budget(state, "max_tokens", "total_tokens", extra=0):
                 self._answer_remaining(memory, calls, "Error: token budget exhausted.")
@@ -647,7 +653,17 @@ class AGENT:
         except Exception as e:
             memory.add_log("Agent '{}' checkpoint error: {}".format(self.name, e))
 
-    def _store_unrun_calls(self, memory, content, calls, error_text):
+    @staticmethod
+    def _provider_state_of(message):
+        """
+        Keyword args that keep a reply's ``provider_state`` with its tool calls.
+
+        Empty when there is none, so memory objects without the parameter work.
+        """
+        state = message.get("provider_state") if isinstance(message, dict) else None
+        return {} if state is None else {"provider_state": state}
+
+    def _store_unrun_calls(self, memory, content, calls, error_text, extra=None):
         """
         Record a reply whose tool calls must not run, and answer those calls.
 
@@ -660,13 +676,14 @@ class AGENT:
             content (str): Assistant text from the reply.
             calls (list): Tool calls from the reply, possibly empty.
             error_text (str): Tool result written for each unanswered call.
+            extra (dict, optional): More ``add_msg`` keywords for the reply.
         """
         if calls:
             stamp = event_stamp()[:8]
             for idx, call in enumerate(calls):
                 if not call.get("id"):
                     call["id"] = "call_{}_{}".format(stamp, idx)
-            memory.add_msg("assistant", content, tool_calls=calls)
+            memory.add_msg("assistant", content, tool_calls=calls, **(extra or {}))
             self._run_checkpoint(memory)
             self._answer_remaining(memory, calls, error_text)
             return

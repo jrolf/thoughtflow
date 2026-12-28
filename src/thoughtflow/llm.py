@@ -55,24 +55,20 @@ from thoughtflow.llm_cache import (
     format_anthropic_system,
     mark_for_cache,
 )
+from thoughtflow.llm_dialects import OpenAIDialect
 from thoughtflow.llm_chat import (
     CHAT_SERVICES,
     ChatError,
-    build_chat_payload,
     build_message,
-    chat_endpoint,
+    drop_provider_state,
     error_kind,
     expiry_error,
-    feed_stream_chunk,
-    finish_stream_state,
     is_retryable_status,
     iter_stream_chunks,
     message_to_events,
-    new_stream_state,
     new_watch,
     open_chat_request,
     parse_retry_after,
-    read_chat_response,
     shutdown_connection,
     watched_lines,
 )
@@ -302,6 +298,9 @@ class LLM:
                 facts, see ``check_profile``) and ``redact`` (a function given
                 a copy of each outgoing message that returns what to send).
 
+                ``dialect`` (a ``ChatDialect``) tells ``chat()`` how to talk to
+                a provider it does not know.
+
                 Transport options, kept out of the JSON body: ``base_url``
                 (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
                 ``referer``, ``title``, ``ollama_url``.
@@ -376,6 +375,7 @@ class LLM:
             self._usage["unpriced_calls"] = 0
         self.profile = check_profile(kwargs.pop('profile', None))
         self.redact = kwargs.pop('redact', None)
+        self.dialect = kwargs.pop('dialect', None)
 
         # Catch a short list of misspellings. Validating every model parameter
         # would break whenever a provider adds a new one.
@@ -485,6 +485,32 @@ class LLM:
                 message = {"role": "user", "content": str(message)}
             cleaned.append(self.redact(copy.deepcopy(message)))
         return cleaned
+
+    @property
+    def supports_chat(self):
+        """
+        True when ``chat`` is known to work because a ``dialect`` was given.
+
+        None means "decide by the service name", which is how ``AGENT`` treats
+        clients that do not say.
+        """
+        return True if self.dialect is not None else None
+
+    def _chat_dialect(self):
+        """
+        The dialect ``chat`` speaks for this client.
+
+        Raises:
+            ValueError: No dialect given and the service is not supported.
+        """
+        if self.dialect is not None:
+            return self.dialect
+        if self.service in CHAT_SERVICES:
+            return OpenAIDialect()
+        raise ValueError(
+            "LLM.chat supports the openai, openrouter, groq and ollama services, "
+            "not '{}'.".format(self.service)
+        )
 
     def _note_prompt_size(self, messages, tools=None):
         """Remember how much text this thread is sending, for the calibrator."""
@@ -981,7 +1007,7 @@ class LLM:
             list[str]: Response strings (one per choice) when stream=False.
             generator: Yields string chunks when stream=True.
         """
-        msg_list = self._redacted(msg_list)
+        msg_list = drop_provider_state(self._redacted(msg_list))
         merged = merge_call_params(self.default_params, params)
         self.last_params = dict(merged)
         allow_reasoning = merged.pop("allow_reasoning_fallback", self.allow_reasoning_fallback)
@@ -1204,11 +1230,7 @@ class LLM:
             >>> message["tool_calls"][0]["name"]
             'read'
         """
-        if self.service not in CHAT_SERVICES:
-            raise ValueError(
-                "LLM.chat supports the openai, openrouter, groq and ollama services, "
-                "not '{}'.".format(self.service)
-            )
+        dialect = self._chat_dialect()
         messages = self._redacted(messages)
         messages = mark_for_cache(messages, self.service, cache)
         merged = merge_call_params(self.default_params, params or {})
@@ -1221,7 +1243,6 @@ class LLM:
         if self._record_memory is not None:
             key, request = self._chat_signature(messages, tools, merged)
 
-        url, headers = chat_endpoint(self.service, self.api_key, transport)
         self._drop_rejected(wire_params)
         self._note_prompt_size(messages, tools)
         streaming = stream or on_event is not None
@@ -1229,20 +1250,13 @@ class LLM:
 
         def send():
             """Build the body from the current parameters and send it once."""
-            # Only marked messages are rewritten; the rest go through untouched
-            outgoing = messages
-            if any(m.get("cache") for m in messages if isinstance(m, dict)):
-                outgoing = [
-                    apply_cache_markers([m], self.service)[0]
-                    if isinstance(m, dict) and m.get("cache") else m
-                    for m in messages
-                ]
-            payload = build_chat_payload(self.model, outgoing, tools, wire_params, streaming)
+            url, headers, payload = dialect.build_request(
+                self, messages, tools, dict(wire_params), transport, streaming)
             body = json.dumps(payload).encode("utf-8")
             watch = new_watch(self.deadline_s, deadline, self.stall_s if streaming else None)
             if streaming:
-                return self._chat_stream(url, headers, body, cancel, watch)
-            return self._chat_once(url, headers, body, cancel, watch)
+                return self._chat_stream(url, headers, body, cancel, watch, dialect)
+            return self._chat_once(url, headers, body, cancel, watch, dialect)
 
         if streaming:
             if self.retry or self.on_rejected_param:
@@ -1345,7 +1359,7 @@ class LLM:
         self.last_finish_reason = message.get("finish_reason")
         self._take_usage(message.get("usage"))
 
-    def _chat_once(self, url, headers, body, cancel, watch=None):
+    def _chat_once(self, url, headers, body, cancel, watch=None, dialect=None):
         """One non-streaming chat request. Returns the message dict."""
         try:
             connection, response, finished = open_chat_request(
@@ -1357,7 +1371,7 @@ class LLM:
                 return build_message(self.service, self.model, "", "", [], "aborted", None)
             raise
         try:
-            message = read_chat_response(self.service, self.model, response)
+            message = (dialect or OpenAIDialect()).read_response(self, response)
             # A socket shut by the watcher can look like a complete body
             if watch is not None and watch["reason"]:
                 raise expiry_error(watch)
@@ -1378,23 +1392,24 @@ class LLM:
         self._note_chat_message(message)
         return message
 
-    def _chat_stream(self, url, headers, body, cancel, watch=None):
+    def _chat_stream(self, url, headers, body, cancel, watch=None, dialect=None):
         """Generator behind ``chat(stream=True)``. Yields events, ends with ``done``."""
-        state = new_stream_state()
+        dialect = dialect or OpenAIDialect()
+        state = dialect.new_state()
         try:
             connection, response, finished = open_chat_request(
                 url, headers, body, self.request_timeout, cancel, watch)
         except ChatError as exc:
             self.last_error = str(exc)[:500]
             if exc.status == "aborted":
-                yield {"type": "done", "message": finish_stream_state(self.service, self.model, state, aborted=True)}
+                yield {"type": "done", "message": dialect.finish(self, state, True)}
                 return
             raise
         aborted = False
         lines = response if watch is None else watched_lines(response, watch)
         try:
             for chunk in iter_stream_chunks(lines):
-                for event in feed_stream_chunk(state, chunk):
+                for event in dialect.feed(state, chunk, False):
                     yield event
                 if cancel is not None and cancel.is_set():
                     aborted = True
@@ -1426,7 +1441,7 @@ class LLM:
         if empty and not aborted and state["finish_reason"] is None:
             self.last_error = "Stream ended with no content"
             raise ChatError("Stream ended with no content", retryable=True)
-        message = finish_stream_state(self.service, self.model, state, aborted=aborted)
+        message = dialect.finish(self, state, aborted)
         if message["finish_reason"] is None:
             message["finish_reason"] = "tool_calls" if message["tool_calls"] else "stop"
         self._note_chat_message(message)
@@ -2192,7 +2207,7 @@ class ReplayLLM(LLM):
         transport keys, output_schema, service, model) — exactly the key
         used at record time.
         """
-        msg_list = self._redacted(msg_list)
+        msg_list = drop_provider_state(self._redacted(msg_list))
         merged = merge_call_params(self.default_params, params)
         self.last_params = dict(merged)
 
