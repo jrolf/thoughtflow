@@ -127,6 +127,36 @@ Combined with [deterministic replay](replay.md) for the LLM side, an entire agen
 
 ---
 
+## Optional facts, results, and caps
+
+These stay off until you set them.
+
+```python
+from thoughtflow import TOOL, tool_result
+
+def read_file(path):
+    return tool_result("No such file", is_error=True)
+
+reader = TOOL("read_file", "Read a file.", {"path": {"type": "string"}}, read_file, timeout_s=5, max_result_chars=2000)
+```
+
+`concurrent_safe=True` and `mutating=True` only record facts. The agent does not act on them unless you ask it to. After an MCP tool is discovered, set a flag on the object: `tool.timeout_s = 30`.
+
+When a result is capped, the full text is stored in MEMORY. A small tool can read it back:
+
+```python
+def read_full_result(stamp, context=None):
+    return context["memory"].get_obj(stamp)
+
+reader = TOOL(
+    "read_full_result",
+    "Read the full text of a capped tool result.",
+    {"stamp": {"type": "string"}},
+    read_full_result,
+    needs_context=True,
+)
+```
+
 ## Design Philosophy
 
 - **One line, drawn cleanly**: developer-invoked is ACTION; model-selected is TOOL

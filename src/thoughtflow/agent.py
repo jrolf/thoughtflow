@@ -21,6 +21,7 @@ import re
 from thoughtflow._util import event_stamp
 from thoughtflow.llm import LLM
 from thoughtflow.llm_chat import CHAT_SERVICES
+from thoughtflow.tool import run_with_timeout
 
 _FENCED_JSON_RE = re.compile(
     r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$",
@@ -38,6 +39,15 @@ _FILTERED_TOOL_ERROR = (
     "Error: the reply was blocked by a content filter, so this tool call was not run."
 )
 _CUT_OFF_REASONS = ("length", "max_tokens")
+
+
+class _ToolErrorText(str):
+    """
+    An error string from ``_execute_tool``.
+
+    It compares and prints like the plain string callers already see. The
+    subclass lets the loop count a failed tool without changing that text.
+    """
 
 
 class AGENT:
@@ -100,6 +110,7 @@ class AGENT:
         checkpoint=None,
         protocol="auto",
         max_length_retries=None,
+        max_result_chars=None,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -137,6 +148,9 @@ class AGENT:
                 as incomplete: its tool calls are not run, and the model is
                 asked again up to this many times. The reason is recorded in
                 ``{name}_outcome["finish_reason"]`` either way.
+            max_result_chars (int, optional): Default cap on tool result text
+                for tools that do not set their own. ``None`` leaves results
+                unchanged.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
@@ -146,6 +160,12 @@ class AGENT:
             or max_length_retries < 0
         ):
             raise ValueError("max_length_retries must be a non-negative integer")
+        if max_result_chars is not None and (
+            isinstance(max_result_chars, bool)
+            or not isinstance(max_result_chars, int)
+            or max_result_chars <= 0
+        ):
+            raise ValueError("max_result_chars must be a positive integer")
         self.allow = list(allow) if allow is not None else None
         self.policy = policy
         self.budget = dict(budget or {})
@@ -158,6 +178,7 @@ class AGENT:
         self.system_prompt = system_prompt
         self.max_iterations = max_iterations
         self.max_length_retries = max_length_retries
+        self.max_result_chars = max_result_chars
         self.on_tool_call = on_tool_call
         self.merge_augments = merge_augments
         self.iteration_count = 0
@@ -287,13 +308,14 @@ class AGENT:
                 # Uses "action" role for the tool request and "result" role
                 # for the tool output — these are valid MEMORY roles.
                 if hasattr(memory, "add_msg"):
+                    shown, stamp = self._shown_tool_text(memory, tool_name, result)
+                    result_body = {"name": tool_name, "result": shown}
+                    if stamp is not None:
+                        result_body["full_result"] = stamp
                     memory.add_msg("action", json.dumps({
                         "tool_call": {"name": tool_name, "arguments": arguments}
                     }))
-                    memory.add_msg("result", json.dumps({
-                        "name": tool_name,
-                        "result": str(result),
-                    }))
+                    memory.add_msg("result", json.dumps(result_body))
         else:
             # Max iterations reached without a final response
             if hasattr(memory, "add_log"):
@@ -452,12 +474,21 @@ class AGENT:
         """
         tool = self._tool_map.get(tool_name)
         if not tool:
-            return "Error: Tool '{}' not found.".format(tool_name)
+            return _ToolErrorText("Error: Tool '{}' not found.".format(tool_name))
 
         try:
+            timeout_s = getattr(tool, "timeout_s", None)
+            if isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool):
+                def invoke():
+                    """Call the tool so the timeout wrapper can run it."""
+                    return tool(arguments, context=context)
+
+                return run_with_timeout(invoke, timeout_s)
             return tool(arguments, context=context)
         except Exception as e:
-            return "Error executing tool '{}': {}".format(tool_name, str(e))
+            return _ToolErrorText(
+                "Error executing tool '{}': {}".format(tool_name, str(e))
+            )
 
     # ------------------------------------------------------------------
     # Native tool-call protocol (write-ahead, governed, resumable)
@@ -615,6 +646,9 @@ class AGENT:
             for key in state:
                 if key in prior and key != "error":
                     state[key] = prior[key]
+            # Present only after a tool has failed, so a clean run stays clean.
+            if "tool_errors" in prior:
+                state["tool_errors"] = prior["tool_errors"]
         return state
 
     def _emit_usage_on_memory(self, memory, usage):
@@ -843,7 +877,109 @@ class AGENT:
             return {"action": "budget"}
         return {"action": "run"}
 
-    def _answer_call(self, memory, call, text):
+    def _as_outcome(self, result):
+        """
+        Turn a tool return value into text and an error flag.
+
+        A dict counts as a structured result only when ``type`` is
+        ``"tool_result"``. Any other dict is still sent as JSON, as today.
+
+        Args:
+            result: The value returned by the tool.
+
+        Returns:
+            dict: ``text``, ``is_error``, and any extra keys from a structured result.
+
+        Example:
+            >>> AGENT(llm=None)._as_outcome("ok")["text"]
+            'ok'
+        """
+        if isinstance(result, dict) and result.get("type") == "tool_result":
+            outcome = dict(result)
+            outcome["text"] = str(outcome.get("text", ""))
+            outcome["is_error"] = bool(outcome.get("is_error"))
+            return outcome
+        if isinstance(result, str):
+            return {
+                "text": result,
+                "is_error": isinstance(result, _ToolErrorText),
+            }
+        return {
+            "text": json.dumps(result, default=str),
+            "is_error": False,
+        }
+
+    def _result_limit(self, tool_name):
+        """
+        Return the result cap for one tool, or ``None`` when there is none.
+
+        The tool's own ``max_result_chars`` wins. Otherwise the agent's
+        default is used. A tool that does not set the attribute is treated
+        as having no cap of its own.
+        """
+        tool = self._tool_map.get(tool_name)
+        if tool is not None:
+            own = getattr(tool, "max_result_chars", None)
+            if isinstance(own, int) and not isinstance(own, bool):
+                return own
+        return self.max_result_chars
+
+    def _cap_text(self, memory, tool_name, text):
+        """
+        Shorten ``text`` when a result cap applies, and keep the full text.
+
+        Args:
+            memory: MEMORY that can store the full text with ``set_obj``.
+            tool_name (str): Tool whose cap is consulted.
+            text (str): Result text after it has been turned into a string.
+
+        Returns:
+            tuple: ``(shown_text, stamp)``. ``stamp`` is ``None`` when the
+            text was not cut, or when memory cannot store objects.
+
+        Example:
+            >>> AGENT(llm=None)._cap_text(None, "read", "short")
+            ('short', None)
+        """
+        limit = self._result_limit(tool_name)
+        if limit is None or len(text) <= limit:
+            return text, None
+
+        stamp = None
+        if hasattr(memory, "set_obj"):
+            stamp = memory.set_obj(text)
+
+        head_len = limit // 2
+        tail_len = limit - head_len
+        head = text[:head_len]
+        tail = text[-tail_len:] if tail_len else ""
+        if stamp is None:
+            note = "[cut: {} of {} characters shown]".format(limit, len(text))
+        else:
+            note = "[cut: {} of {} characters shown; full text stored as object {}]".format(
+                limit, len(text), stamp
+            )
+        shown = head + "\n" + note + "\n" + tail
+        return shown, stamp
+
+    def _shown_tool_text(self, memory, tool_name, result):
+        """
+        Return the text a text-protocol loop should store for one result.
+
+        Plain results keep ``str(result)``, which is what those loops stored
+        before. A structured result, or any result under a cap, uses the
+        outcome text and the cap.
+
+        Returns:
+            tuple: ``(text, stamp)``.
+        """
+        structured = isinstance(result, dict) and result.get("type") == "tool_result"
+        if not structured and self._result_limit(tool_name) is None:
+            return str(result), None
+        outcome = self._as_outcome(result)
+        return self._cap_text(memory, tool_name, outcome["text"])
+
+    def _answer_call(self, memory, call, text, metadata=None):
         """
         Write one tool answer and run the checkpoint hook.
 
@@ -851,11 +987,17 @@ class AGENT:
             memory: MEMORY for this run.
             call (dict): A call from ``_read_call``.
             text (str): The answer the model will see.
+            metadata (dict, optional): Stored only when given, for a capped result.
 
         Example:
             >>> # agent._answer_call(memory, call, "5")  # doctest: +SKIP
         """
-        memory.add_msg("tool", text, tool_call_id=call["id"], name=call["name"])
+        if metadata:
+            memory.add_msg(
+                "tool", text, tool_call_id=call["id"], name=call["name"], metadata=metadata
+            )
+        else:
+            memory.add_msg("tool", text, tool_call_id=call["id"], name=call["name"])
         self._run_checkpoint(memory)
 
     def _process_calls(self, memory, calls, decision, state):
@@ -897,11 +1039,14 @@ class AGENT:
                 context={"call_id": call["id"], "memory": memory, "agent": self},
             )
             state["tool_calls"] += 1
-            if isinstance(result, str):
-                text = result
-            else:
-                text = json.dumps(result, default=str)
-            self._answer_call(memory, call, text)
+            outcome = self._as_outcome(result)
+            if outcome["is_error"]:
+                state["tool_errors"] = state.get("tool_errors", 0) + 1
+            text, stamp = self._cap_text(memory, call["name"], outcome["text"])
+            metadata = None
+            if stamp is not None:
+                metadata = {"full_result": stamp}
+            self._answer_call(memory, call, text, metadata=metadata)
         return None
 
     def _finish(self, memory, status, state):

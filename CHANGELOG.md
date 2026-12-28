@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - Golden tests pin the default `AGENT` and `TOOL` behavior, and `make check-legacy` also runs the v0.3.4 unit tests.
+- `TOOL` accepts `concurrent_safe`, `mutating`, `timeout_s`, and `max_result_chars`. All are off by default (issue #113).
+- `tool_result(text, is_error=False)` returns a structured tool result. A plain dict is still sent as JSON (issue #107).
+- `AGENT(max_result_chars=...)` caps tool result text and stores the full text in MEMORY (issue #108).
+- When a tool runs and fails, `{name}_outcome` gains `tool_errors`. A clean run does not get that key.
 
 ### Changed
 - The native `AGENT` loop reads, gates, and answers each tool call in separate steps. The transcript and the answers are unchanged.

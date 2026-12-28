@@ -33,6 +33,7 @@ Tool interactions are stored in memory using "action" (the tool request) and "re
 | name | Identifier for logging and result storage | "agent" |
 | on_tool_call | Callable(tool_name, arguments) called before each execution; return False to block | None |
 | merge_augments | Fold augmenting memory events into user messages for LLM calls only | False |
+| max_result_chars | Default cap on tool result text for tools that set none | None (off) |
 
 ## Native tool calls, governance, and resume
 

@@ -66,7 +66,7 @@ from thoughtflow.memory import MEMORY
 from thoughtflow.thought import THOUGHT
 from thoughtflow.thoughts import DECIDE, PLAN, run_plan
 from thoughtflow.action import ACTION
-from thoughtflow.tool import TOOL, ReplayTOOL
+from thoughtflow.tool import TOOL, ReplayTOOL, tool_result
 from thoughtflow.mcp import MCP, MCPError, MCPAuthRequired, MCPUnreachable, MCPTimeout
 from thoughtflow.agent import AGENT, tool_loop
 from thoughtflow.agents import ReactAgent, ReflectAgent, PlanActAgent
@@ -165,6 +165,7 @@ __all__ = [
     "ACTION",
     "TOOL",
     "ReplayTOOL",
+    "tool_result",
     "MCP",
     "MCPError",
     "MCPAuthRequired",

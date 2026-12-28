@@ -22,6 +22,124 @@ import time as time_module
 from thoughtflow._util import estimate_size, event_stamp, exchange_key
 
 
+def _positive_number(value, name):
+    """
+    Return ``value`` when it is a positive number, or ``None`` when unset.
+
+    ``bool`` is rejected because ``True`` is an ``int`` in Python and would
+    otherwise look like a one-second timeout.
+
+    Args:
+        value: The caller value, or ``None``.
+        name (str): Option name used in the error.
+
+    Returns:
+        The same number, or ``None``.
+
+    Raises:
+        ValueError: When the value is set and is not a positive number.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        raise ValueError("{} must be a positive number, got {!r}".format(name, value))
+    return value
+
+
+def _positive_int(value, name):
+    """
+    Return ``value`` when it is a positive int, or ``None`` when unset.
+
+    Args:
+        value: The caller value, or ``None``.
+        name (str): Option name used in the error.
+
+    Returns:
+        int or None: The same integer, or ``None``.
+
+    Raises:
+        ValueError: When the value is set and is not a positive int.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("{} must be a positive integer, got {!r}".format(name, value))
+    return value
+
+
+def tool_result(text, is_error=False, **extra):
+    """
+    Build a structured tool result the agent loop can read.
+
+    A plain return value is still sent to the model as text. This dict is
+    the opt-in form: the loop sends ``text`` and records ``is_error``. Extra
+    keys are kept for the host. The ``type`` key is what tells this dict
+    apart from a tool that happens to return ``text`` and ``is_error``.
+
+    Args:
+        text: The text the model should see.
+        is_error (bool): True when the tool failed.
+        **extra: More keys kept on the result.
+
+    Returns:
+        dict: A JSON-safe result with ``type`` set to ``"tool_result"``.
+
+    Example:
+        >>> tool_result("No such file", is_error=True)["is_error"]
+        True
+    """
+    result = dict(extra)
+    result["type"] = "tool_result"
+    result["text"] = str(text)
+    result["is_error"] = bool(is_error)
+    return result
+
+
+def run_with_timeout(fn, timeout_s):
+    """
+    Run ``fn`` and stop waiting after ``timeout_s`` seconds.
+
+    The call runs on a daemon thread. Python cannot kill that thread, so a
+    timeout means the caller stops waiting while the function may still be
+    running. A ``ThreadPoolExecutor`` is not used, because its worker threads
+    can keep the process from exiting.
+
+    Args:
+        fn (callable): Zero-argument function to run.
+        timeout_s (float): Seconds to wait.
+
+    Returns:
+        The return value of ``fn``.
+
+    Raises:
+        TimeoutError: When ``fn`` is still running after ``timeout_s``.
+        Exception: Whatever ``fn`` raised.
+
+    Example:
+        >>> run_with_timeout(lambda: 3, 1)
+        3
+    """
+    box = {}
+
+    def target():
+        """Run the function and keep either its result or its error."""
+        try:
+            box["result"] = fn()
+        except Exception as exc:
+            box["error"] = exc
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    thread.join(timeout_s)
+    if thread.is_alive():
+        raise TimeoutError(
+            "timed out after {} seconds; it may still be running".format(timeout_s)
+        )
+    if "error" in box:
+        raise box["error"]
+    return box.get("result")
+
+
 class TOOL:
     """
     An LLM-selectable capability with a schema.
@@ -69,7 +187,18 @@ class TOOL:
         >>> result = tool({"query": "latest news"})
     """
 
-    def __init__(self, name, description, parameters, fn, needs_context=False):
+    def __init__(
+        self,
+        name,
+        description,
+        parameters,
+        fn,
+        needs_context=False,
+        concurrent_safe=False,
+        mutating=False,
+        timeout_s=None,
+        max_result_chars=None,
+    ):
         """
         Initialize a TOOL with a name, description, parameter schema, and function.
 
@@ -89,9 +218,21 @@ class TOOL:
                 "agent"}`` supplied by the agent loop; ``None`` when called
                 directly). Context never appears in the schema and is not part
                 of the recorded request signature.
+            concurrent_safe (bool): True when this tool may run beside other
+                safe tools. The agent uses that only when it is also given
+                ``max_parallel_tools``. Default False.
+            mutating (bool): True when this tool can change state. Default False.
+            timeout_s (float, optional): Seconds to wait for this tool. ``None``
+                waits with no limit, as today.
+            max_result_chars (int, optional): Cap on the result text. ``None``
+                leaves the result unchanged, as today.
         """
         self.name = name
         self.needs_context = needs_context
+        self.concurrent_safe = bool(concurrent_safe)
+        self.mutating = bool(mutating)
+        self.timeout_s = _positive_number(timeout_s, "timeout_s")
+        self.max_result_chars = _positive_int(max_result_chars, "max_result_chars")
         self.id = event_stamp()
         self.description = description
         self.parameters = self._normalize_parameters(parameters)
@@ -314,7 +455,7 @@ class TOOL:
         }
 
     @classmethod
-    def from_action(cls, action, description=None, parameters=None, memory=None):
+    def from_action(cls, action, description=None, parameters=None, memory=None, **options):
         """
         Create a TOOL from an existing ACTION instance.
 
@@ -331,6 +472,7 @@ class TOOL:
             parameters (dict, optional): JSON Schema for the tool's parameters.
             memory (MEMORY, optional): Default bound ``MEMORY`` used when the
                 tool is invoked outside an ``AGENT`` context.
+            **options: Extra ``TOOL`` options, such as ``timeout_s``.
 
         Returns:
             TOOL: A new TOOL instance wrapping the ACTION's function.
@@ -360,7 +502,12 @@ class TOOL:
         tool_fn._source_action = action
 
         return cls(
-            name=name, description=desc, parameters=params, fn=tool_fn, needs_context=True
+            name=name,
+            description=desc,
+            parameters=params,
+            fn=tool_fn,
+            needs_context=True,
+            **options
         )
 
     def to_dict(self):
@@ -373,7 +520,7 @@ class TOOL:
         Returns:
             dict: Serializable representation.
         """
-        return {
+        data = {
             "name": self.name,
             "id": self.id,
             "description": self.description,
@@ -382,6 +529,16 @@ class TOOL:
             "execution_count": self.execution_count,
             "needs_context": self.needs_context,
         }
+        # Defaults stay out of the dict, so a plain tool serializes as before.
+        if self.concurrent_safe:
+            data["concurrent_safe"] = True
+        if self.mutating:
+            data["mutating"] = True
+        if self.timeout_s is not None:
+            data["timeout_s"] = self.timeout_s
+        if self.max_result_chars is not None:
+            data["max_result_chars"] = self.max_result_chars
+        return data
 
     @classmethod
     def from_dict(cls, data, fn_registry):
@@ -408,6 +565,10 @@ class TOOL:
             parameters=data["parameters"],
             fn=fn_registry[fn_name],
             needs_context=data.get("needs_context", False),
+            concurrent_safe=data.get("concurrent_safe", False),
+            mutating=data.get("mutating", False),
+            timeout_s=data.get("timeout_s"),
+            max_result_chars=data.get("max_result_chars"),
         )
         if data.get("id"):
             tool.id = data["id"]
@@ -456,6 +617,10 @@ class ReplayTOOL(TOOL):
             parameters=source_tool.parameters,
             fn=source_tool.fn,
             needs_context=source_tool.needs_context,
+            concurrent_safe=getattr(source_tool, "concurrent_safe", False),
+            mutating=getattr(source_tool, "mutating", False),
+            timeout_s=getattr(source_tool, "timeout_s", None),
+            max_result_chars=getattr(source_tool, "max_result_chars", None),
         )
         self._source_tool = source_tool
         self._memory = memory
@@ -541,4 +706,6 @@ class ReplayTOOL(TOOL):
 __all__ = [
     "TOOL",
     "ReplayTOOL",
+    "tool_result",
+    "run_with_timeout",
 ]

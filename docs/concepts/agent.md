@@ -76,6 +76,10 @@ When the `LLM` does not support `LLM.chat()`, `AGENT` automatically runs the tex
 
 ---
 
+## Capped tool results
+
+`AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.
+
 ## The on_tool_call Hook
 
 Pass `on_tool_call` to observe or veto tool executions. It receives `(tool_name, arguments)` before each execution; returning `False` blocks the call.

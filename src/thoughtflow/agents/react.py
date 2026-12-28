@@ -214,11 +214,18 @@ Available tools: {tool_list}
                         continue
 
                 result = self._execute_tool(tool_name, arguments)
+                shown, stamp = self._shown_tool_text(memory, tool_name, result)
 
                 # Add the full ReAct trace to memory
                 if hasattr(memory, "add_msg"):
                     memory.add_msg("assistant", raw_response)
-                    memory.add_msg("user", "Observation: {}".format(result))
+                    observation = "Observation: {}".format(shown)
+                    if stamp is None:
+                        memory.add_msg("user", observation)
+                    else:
+                        memory.add_msg(
+                            "user", observation, metadata={"full_result": stamp}
+                        )
         else:
             if hasattr(memory, "add_log"):
                 memory.add_log("ReactAgent reached max iterations.")
