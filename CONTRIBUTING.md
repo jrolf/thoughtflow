@@ -62,26 +62,22 @@ source .venv/bin/activate  # On Windows: .venv\Scripts\activate
 ### 3. Install Development Dependencies
 
 ```bash
-# Install in editable mode with all dev dependencies
-pip install -e ".[dev]"
-
-# Install pre-commit hooks (uses prek: https://github.com/j178/prek)
-prek install
+# Editable install with dev dependencies, plus git hooks (uses prek: https://github.com/j178/prek)
+make install-dev
 ```
 
 ### 4. Verify Setup
 
 ```bash
-# Run tests
-pytest tests/unit/ -v
-
-# Run linter
-ruff check src/ tests/
+# Lint, then test
+make check
 ```
 
 ---
 
 ## Making Changes
+
+Branch from `develop` and open your pull request against `develop`. `main` holds releases only.
 
 ### Branch Naming
 
@@ -128,8 +124,7 @@ docs(readme): add installation instructions for Windows
 
 ### 1. Before Submitting
 
-- [ ] All tests pass: `pytest tests/unit/ -v`
-- [ ] Linter passes: `ruff check src/ tests/`
+- [ ] `make check` passes (runs `ruff check src/ tests/` and `pytest tests/unit/`)
 - [ ] Documentation is updated (if applicable)
 - [ ] CHANGELOG.md is updated (for features/fixes)
 
@@ -152,7 +147,7 @@ Use the PR template and include:
 ### 4. After Merge
 
 - Delete your branch
-- Pull latest `main` to your fork
+- Pull latest `develop` to your fork
 
 ---
 
@@ -342,12 +337,7 @@ We use [Semantic Versioning](https://semver.org/):
 
 ### Release Steps (Maintainers)
 
-1. Create release branch: `git checkout -b release/0.2.0`
-2. Update version in `pyproject.toml`
-3. Update `CHANGELOG.md`
-4. Create PR to `main`
-5. After merge, tag: `git tag v0.2.0 && git push origin v0.2.0`
-6. GitHub Actions publishes to PyPI automatically
+Merging `develop` into `main` publishes to PyPI. Bump the version on `develop` first, then follow the [release process](developer/19-release-process.md).
 
 ---
 

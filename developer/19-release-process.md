@@ -16,97 +16,68 @@ We use [Semantic Versioning](https://semver.org/):
 
 ---
 
-## Release Checklist
+## Publishing Happens on Merge to `main`
 
-### 1. Prepare Release Branch
+[`publish.yml`](../.github/workflows/publish.yml) runs on every push to `main`. It runs lint and tests, then builds and uploads to PyPI using the `PYPI_API_TOKEN` repository secret. If the version in `pyproject.toml` is already on PyPI, it skips the upload.
 
-```bash
-git checkout main
-git pull upstream main
-git checkout -b release/0.2.0
-```
-
-### 2. Update Version
-
-```toml
-# pyproject.toml
-version = "0.2.0"
-```
-
-### 3. Update CHANGELOG
-
-```markdown
-## [0.2.0] - 2025-01-30
-
-### Added
-- New feature X
-
-### Fixed
-- Bug Y
-```
-
-### 4. Create PR
-
-```bash
-git add pyproject.toml CHANGELOG.md
-git commit -m "chore: prepare release 0.2.0"
-git push origin release/0.2.0
-```
-
-Create PR to `main`.
-
-### 5. After Merge, Tag
-
-```bash
-git checkout main
-git pull upstream main
-git tag v0.2.0
-git push upstream v0.2.0
-```
-
-### 6. Automated Publishing
-
-The `publish.yml` workflow:
-1. Runs tests
-2. Builds package
-3. Publishes to TestPyPI
-4. Publishes to PyPI
-5. Creates GitHub Release
+So the version bump must land on `develop` **before** `develop` is merged into `main`, and that merge cannot be undone on PyPI.
 
 ---
 
-## PyPI Trusted Publishing
+## Release Checklist
 
-ThoughtFlow uses OIDC trusted publishing (no API tokens):
+### 1. Prepare the release on a branch from `develop`
 
-1. Go to https://pypi.org/manage/project/thoughtflow/settings/publishing/
-2. Add GitHub publisher:
-   - Owner: `jrolf`
-   - Repository: `thoughtflow`
-   - Workflow: `publish.yml`
-   - Environment: `pypi`
+```bash
+git switch develop
+git pull
+git switch -c release/X.Y.Z
+```
+
+Update the version in:
+
+- `pyproject.toml`
+- the fallback `__version__` in `src/thoughtflow/__init__.py`
+- the fallback version in `src/thoughtflow/mcp.py`
+- the install command in `README.md`
+
+In `CHANGELOG.md`, rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD` and add a fresh empty `[Unreleased]` above it.
+
+Open a pull request into `develop` and merge it once CI passes.
+
+### 2. Promote `develop` to `main`
+
+Open a pull request from `develop` to `main` titled `Release X.Y.Z`. Merging it publishes to PyPI.
+
+### 3. Verify, then tag
+
+```bash
+# In a fresh virtual environment
+pip install thoughtflow==X.Y.Z
+python -c "import thoughtflow; print(thoughtflow.__version__)"
+
+# Creates the vX.Y.Z tag on main and the GitHub release
+gh release create vX.Y.Z --target main --generate-notes
+```
+
+### 4. Sync `develop`
+
+```bash
+git switch develop
+git pull
+git merge --ff-only origin/main
+git push
+```
+
+---
+
+## If Something Goes Wrong
+
+- **The publish run failed:** nothing was uploaded. Fix the cause and re-run the workflow.
+- **A bad version was published:** PyPI versions cannot be replaced. Yank the release on PyPI and publish a new patch version.
 
 ---
 
 ## Hotfix Releases
 
-For urgent fixes:
-
-```bash
-git checkout main
-git checkout -b fix/critical-bug
-# Fix the bug
-git commit -m "fix: critical bug"
-# Fast-track review and merge
-git tag v0.1.1
-git push upstream v0.1.1
-```
-
----
-
-## Post-Release
-
-- [ ] Verify package on PyPI
-- [ ] Test installation: `pip install thoughtflow==0.2.0`
-- [ ] Update documentation site
-- [ ] Announce release
+Follow the same checklist with a patch version. Branch from `develop`, keep the change small, and promote it to `main` as usual.

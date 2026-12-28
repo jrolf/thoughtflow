@@ -19,7 +19,7 @@ Merge conflicts happen when:
 
 ```bash
 git fetch upstream
-git rebase upstream/main
+git rebase upstream/develop
 # CONFLICT (content): Merge conflict in src/thoughtflow/agent.py
 # error: could not apply abc1234... feat: my feature
 ```
@@ -27,7 +27,7 @@ git rebase upstream/main
 ### During Merge
 
 ```bash
-git merge upstream/main
+git merge upstream/develop
 # Auto-merging src/thoughtflow/agent.py
 # CONFLICT (content): Merge conflict in src/thoughtflow/agent.py
 # Automatic merge failed; fix conflicts and then commit the result.
@@ -49,14 +49,14 @@ def example():
     return "your version"
 =======
     return "their version"
->>>>>>> upstream/main
+>>>>>>> upstream/develop
 ```
 
 | Marker | Meaning |
 |--------|---------|
 | `<<<<<<< HEAD` | Start of your changes |
 | `=======` | Separator |
-| `>>>>>>> upstream/main` | End of their changes |
+| `>>>>>>> upstream/develop` | End of their changes |
 
 ---
 
@@ -92,7 +92,7 @@ def get_version():
     return "1.0.0"
 =======
     return "1.1.0"
->>>>>>> upstream/main
+>>>>>>> upstream/develop
 ```
 
 After (resolved - keeping newer version):
@@ -144,7 +144,7 @@ git rebase --abort
 git add src/thoughtflow/agent.py
 
 # Commit the merge
-git commit -m "Merge upstream/main and resolve conflicts"
+git commit -m "Merge upstream/develop and resolve conflicts"
 ```
 
 ### Push Your Changes
@@ -187,7 +187,7 @@ def process(data: dict[str, Any]) -> str:
     """Process the input data."""
     result = json.dumps(data)
     return result
->>>>>>> upstream/main
+>>>>>>> upstream/develop
 ```
 
 **Resolution:** Combine the improvements:
@@ -207,7 +207,7 @@ def process(data: dict[str, Any]) -> str:
 def old_function():
     """This function was modified upstream."""
     return "new implementation"
->>>>>>> upstream/main
+>>>>>>> upstream/develop
 ```
 
 **Resolution:** Decide if the function is still needed. If not, keep your deletion. If yes, keep their version.
@@ -221,7 +221,7 @@ from thoughtflow.eval import Harness
 =======
 from thoughtflow import LLM
 from thoughtflow.tool import TOOL
->>>>>>> upstream/main
+>>>>>>> upstream/develop
 ```
 
 **Resolution:** Merge the imports:
@@ -239,7 +239,7 @@ from thoughtflow.tool import TOOL
 version = "0.2.0"
 =======
 version = "0.2.1"
->>>>>>> upstream/main
+>>>>>>> upstream/develop
 ```
 
 **Resolution:** Usually keep the higher version from upstream.
@@ -253,7 +253,7 @@ version = "0.2.1"
 ```bash
 # Regularly sync with upstream
 git fetch upstream
-git rebase upstream/main
+git rebase upstream/develop
 ```
 
 ### Make Small, Focused PRs
@@ -291,7 +291,7 @@ git rebase --abort
 git merge --abort
 
 # Start fresh
-git checkout main
+git checkout develop
 git fetch upstream
 git checkout -b feature/my-feature-v2
 # Cherry-pick or reimplement your changes
@@ -358,9 +358,6 @@ git status
 
 # Run tests
 pytest tests/unit/ -v
-
-# Check formatting
-ruff format --check src/ tests/
 
 # Check lint
 ruff check src/ tests/

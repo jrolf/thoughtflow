@@ -41,9 +41,9 @@ For significant features:
 ### 2. Create a Branch
 
 ```bash
-git checkout main
+git checkout develop
 git fetch upstream
-git merge upstream/main
+git merge upstream/develop
 git checkout -b feature/my-new-feature
 ```
 
@@ -156,9 +156,6 @@ pytest tests/unit/test_new_feature.py -v
 # Run all tests to ensure nothing broke
 pytest tests/unit/ -v
 
-# Check types
-mypy src/
-
 # Check lint
 ruff check src/ tests/
 ```
@@ -268,8 +265,7 @@ See [15-adding-providers.md](15-adding-providers.md) for the complete step-by-st
 
 Before submitting:
 
-- [ ] Code follows project style (Ruff formatted)
-- [ ] Types are complete (mypy passes)
+- [ ] Code matches the surrounding style and `ruff check` passes
 - [ ] Tests cover main functionality
 - [ ] Tests cover edge cases
 - [ ] Documentation added

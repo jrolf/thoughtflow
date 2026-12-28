@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `reasoning_effort` / `reasoning` now reach Ollama instead of being silently dropped: as `reasoning_effort` in `LLM.chat()`, and as `think` in `LLM.call()` (`"none"` becomes `False`). **Upgrade note:** models that cannot think, such as `mistral:7b`, may reject the request, so remove the setting for those models (contributed by @cmgoffena13 via PR #79).
+- Contributor workflow: a `Makefile` (`make install-dev`, `make check`), a pull request template, and `AGENTS.md`. Ruff settings moved from `ruff.toml` into `pyproject.toml` with the same rules. The developer guides now match how the project works: no `ruff format`, `mypy` optional, pull requests target `develop`, and merging to `main` publishes (suggested by @cmgoffena13 in issue #78).
 
 ### Fixed
 - Text-protocol tool history (`action` / `result`) is now sent to `openai`, `groq`, `openrouter`, and `ollama` as a paired assistant `tool_calls` message and `tool` result. It was previously sent as unpaired `tool` messages, which some models (such as Gemma 4) drop, so they never saw tool output. Stored MEMORY is unchanged (reported by @cmgoffena13 in issue #76).

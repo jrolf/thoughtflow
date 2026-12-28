@@ -11,7 +11,7 @@ This guide helps you configure VS Code or PyCharm for ThoughtFlow development.
 Install these extensions for the best experience:
 
 1. **Python** (Microsoft) - Core Python support
-2. **Ruff** (Astral Software) - Linting and formatting
+2. **Ruff** (Astral Software) - Linting
 3. **Pylance** (Microsoft) - Type checking and IntelliSense
 
 ### Install via Command Line
@@ -31,13 +31,11 @@ Create or update `.vscode/settings.json` in your project:
     // Python
     "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
 
-    // Ruff (linting + formatting)
+    // Ruff (linting only; format-on-save would break intentional alignment)
     "[python]": {
-        "editor.defaultFormatter": "charliermarsh.ruff",
-        "editor.formatOnSave": true,
+        "editor.formatOnSave": false,
         "editor.codeActionsOnSave": {
-            "source.fixAll.ruff": "explicit",
-            "source.organizeImports.ruff": "explicit"
+            "source.fixAll.ruff": "explicit"
         }
     },
 
@@ -130,12 +128,6 @@ Create `.vscode/launch.json`:
 1. Go to **Settings/Preferences** → **Tools** → **External Tools**
 2. Click **+** to add a new tool
 3. Configure:
-   - Name: `Ruff Format`
-   - Program: `$PyInterpreterDirectory$/ruff`
-   - Arguments: `format $FilePath$`
-   - Working directory: `$ProjectFileDir$`
-
-4. Add another tool:
    - Name: `Ruff Check`
    - Program: `$PyInterpreterDirectory$/ruff`
    - Arguments: `check --fix $FilePath$`

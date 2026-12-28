@@ -320,7 +320,7 @@ git commit -m "feat: my feature"
 # Hook runs, finds issue, commit blocked
 
 # Fix the issue
-ruff format src/
+ruff check --fix src/
 
 # Try again
 git add .
