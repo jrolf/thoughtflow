@@ -37,6 +37,8 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 
 Resilience options, all `None` by default, and with `None` none of the machinery exists: `retry` (count, or a dict with `max`, `rate_limit_max`, `backoff_s`, `max_backoff_s`, `honor_retry_after`, `on_timeout`), `deadline_s` (whole call, retries included), `stall_s` (streams only), and `on_rejected_param="strip_once"`. Streams retry only before their first chunk. With `deadline_s` or `stall_s`, `call()` does not honor proxy environment variables. `THOUGHT` retries multiply with these. `chat(..., on_event=fn)` streams to `fn` and returns the final message.
 
+Accounting options, all `None` by default: `prices` (per million tokens: `input`, `output`, optional `cache_read` and `cache_write`), `ledger` (a shared `UsageLedger` with `add`, `snapshot`, `reset`), and `calibrator` (a `TokenCalibrator`). `standard_usage(record)` gives one usage shape for every provider. `estimate_tokens(messages, tools=None, ratio=4.0)` is the tokenizer-free estimate.
+
 ### Param buckets
 
 | Bucket | Examples | `default_params`? | On wire? |

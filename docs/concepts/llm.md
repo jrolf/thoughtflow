@@ -177,6 +177,31 @@ llm = LLM(
 
 `chat(messages, on_event=fn)` streams, calls `fn(event)` for each event, and returns the final message dict.
 
+## Usage, cost, and token estimates (opt-in)
+
+Usage records keep the shape each provider reports. `standard_usage(record)` returns one shape for all of them, in which `prompt_tokens` is all input, cached or not.
+
+```python
+from thoughtflow import LLM, UsageLedger, TokenCalibrator, standard_usage
+
+ledger = UsageLedger()
+calibrator = TokenCalibrator()
+llm = LLM(
+    "anthropic:claude-sonnet-4-5",
+    key="sk-ant-...",
+    prices={"input": 3.0, "output": 15.0, "cache_read": 0.3, "cache_write": 3.75},
+    ledger=ledger,
+    calibrator=calibrator,
+)
+llm.call(messages)
+standard_usage(llm.last_usage)
+ledger.snapshot()["cost"]
+```
+
+`prices` are per million tokens and are used only when the provider reports no cost. `cache_read` and `cache_write` default to `input`. With `prices` set, `llm.usage` also has `unpriced_calls`, the replies that arrived without usage numbers. A `UsageLedger` can be shared by several clients, and `llm.reset_usage()` leaves it alone. `call(stream=True)` reports no usage at all.
+
+`estimate_tokens(messages)` gives a rough count without a tokenizer. A `TokenCalibrator` learns characters per token from each reply's usage, and `calibrator.counter(model)` can be passed to `memory.get_llm_msgs(token_counter=...)`. `MEMORY` budgeting is unchanged unless you pass it.
+
 ## Structured Chat (`LLM.chat`)
 
 While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai`, `openrouter`, and `groq` with any `base_url`, plus `ollama`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:

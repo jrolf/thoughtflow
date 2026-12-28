@@ -27,6 +27,9 @@ LLM_RESERVED_KEYS = frozenset({
     "deadline_s",
     "stall_s",
     "on_rejected_param",
+    "prices",
+    "ledger",
+    "calibrator",
 })
 
 # Names that look like client options but are not LLM constructor arguments.
@@ -140,6 +143,114 @@ def normalize_usage(response, service, model):
         record["cost"] = usage["cost"]
 
     return record
+
+
+def standard_usage(record):
+    """
+    Express a usage record the same way for every provider.
+
+    Records stay as each provider reports them. Anthropic, for one, leaves cache
+    reads and writes out of ``prompt_tokens`` while OpenAI counts them in. This
+    returns a new dict in which ``prompt_tokens`` is all input, cached or not.
+
+    Args:
+        record (dict or None): A record from ``llm.last_usage``, a ``chat()``
+            message, or ``on_usage``.
+
+    Returns:
+        dict or None: ``prompt_tokens``, ``completion_tokens``,
+        ``cached_tokens``, ``cache_write_tokens``, ``reasoning_tokens``,
+        ``service``, ``model``, and ``cost`` when the record has one.
+
+    Example:
+        >>> standard_usage({"prompt_tokens": 10, "completion_tokens": 2,
+        ...                 "cache_read_input_tokens": 90})["prompt_tokens"]
+        100
+    """
+    if not isinstance(record, dict):
+        return None
+    prompt = int(record.get("prompt_tokens") or 0)
+    cached = record.get("cached_tokens")
+    cache_write = record.get("cache_write_tokens")
+
+    # Anthropic's keys count input that its prompt_tokens does not include
+    anthropic = "cache_read_input_tokens" in record or "cache_creation_input_tokens" in record
+    if anthropic and cached is None:
+        cached = record.get("cache_read_input_tokens")
+        cache_write = record.get("cache_creation_input_tokens")
+        prompt += int(cached or 0) + int(cache_write or 0)
+
+    standard = {
+        "prompt_tokens": prompt,
+        "completion_tokens": int(record.get("completion_tokens") or 0),
+        "cached_tokens": int(cached or 0),
+        "cache_write_tokens": int(cache_write or 0),
+        "reasoning_tokens": int(record.get("reasoning_tokens") or 0),
+        "service": record.get("service"),
+        "model": record.get("model"),
+    }
+    if record.get("cost") is not None:
+        standard["cost"] = record["cost"]
+    return standard
+
+
+PRICE_KEYS = ("input", "output", "cache_read", "cache_write")
+
+
+def check_prices(prices):
+    """
+    Validate the ``prices=`` option.
+
+    Args:
+        prices (dict or None): Cost per million tokens: ``input`` and ``output``,
+            and optionally ``cache_read`` and ``cache_write``, which default to
+            ``input``.
+
+    Returns:
+        dict or None: A complete copy, or None when the option is off.
+
+    Raises:
+        ValueError: Missing or unknown key, or a price that is not a number.
+    """
+    if prices is None:
+        return None
+    unknown = sorted(set(prices) - set(PRICE_KEYS))
+    if unknown or "input" not in prices or "output" not in prices:
+        raise ValueError("prices needs 'input' and 'output', and allows 'cache_read' and 'cache_write'")
+    complete = dict(prices)
+    complete.setdefault("cache_read", complete["input"])
+    complete.setdefault("cache_write", complete["input"])
+    for name, value in complete.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            raise ValueError("price {!r} must be a non-negative number".format(name))
+    return complete
+
+
+def price_usage(record, prices):
+    """
+    Cost of one usage record at the given per-million prices.
+
+    Args:
+        record (dict): Any usage record.
+        prices (dict): From ``check_prices``.
+
+    Returns:
+        float: The cost.
+
+    Example:
+        >>> prices = check_prices({"input": 2.0, "output": 10.0})
+        >>> price_usage({"prompt_tokens": 1000000, "completion_tokens": 0}, prices)
+        2.0
+    """
+    usage = standard_usage(record)
+    plain_input = usage["prompt_tokens"] - usage["cached_tokens"] - usage["cache_write_tokens"]
+    total = (
+        max(plain_input, 0) * prices["input"]
+        + usage["cached_tokens"] * prices["cache_read"]
+        + usage["cache_write_tokens"] * prices["cache_write"]
+        + usage["completion_tokens"] * prices["output"]
+    )
+    return round(total / 1000000.0, 10)
 
 
 def build_gemini_generation_config(wire_params):
