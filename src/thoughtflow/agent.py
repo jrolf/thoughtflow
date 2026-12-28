@@ -741,76 +741,167 @@ class AGENT:
             return call_id in verdict
         return bool(verdict)
 
+    def _read_call(self, call):
+        """
+        Normalize one tool call into id, name, arguments, and error.
+
+        Accepts the ``chat()`` shape (``name`` and ``arguments``) and the
+        OpenAI wire shape (``function.name`` and ``function.arguments``).
+        A wire call whose arguments are not JSON keeps the parse error in
+        ``error`` so the gate can answer it without running the tool.
+
+        Args:
+            call (dict): One tool call from the assistant message.
+
+        Returns:
+            dict: ``{"id", "name", "arguments", "error"}``.
+
+        Example:
+            >>> AGENT(llm=None)._read_call({"id": "c1", "name": "add", "arguments": {"a": 1}})
+            {'id': 'c1', 'name': 'add', 'arguments': {'a': 1}, 'error': None}
+        """
+        name = call.get("name", "")
+        arguments = call.get("arguments") or {}
+        error = call.get("arguments_error")
+        if isinstance(call.get("function"), dict):
+            # Wire-format call (hand-built or imported transcript).
+            name = call["function"].get("name", "")
+            raw = call["function"].get("arguments", "")
+            try:
+                if isinstance(raw, str) and raw.strip():
+                    arguments = json.loads(raw)
+                else:
+                    arguments = raw or {}
+            except ValueError as exc:
+                error = str(exc)
+        return {
+            "id": call.get("id"),
+            "name": name,
+            "arguments": arguments,
+            "error": error,
+        }
+
+    def _gate_call(self, memory, call, decision, state, planned=0):
+        """
+        Decide whether one normalized call may run.
+
+        Checks run in the same order as before this split: argument error,
+        availability, ``on_tool_call``, policy, approval, then the tool
+        budget. The gate may write a log and may increment ``state["vetoed"]``.
+        It never writes a tool message or a suspension; the caller does that
+        from the verdict.
+
+        Args:
+            memory: MEMORY for this run. Used only for the block log.
+            call (dict): A call from ``_read_call``.
+            decision (dict, optional): Resume decision for an approval.
+            state (dict): Run counters.
+            planned (int): Calls already accepted in this batch and not yet
+                counted in ``state["tool_calls"]``. Added to the budget check.
+
+        Returns:
+            dict: One of ``{"action": "run"}``, ``{"action": "answer", "text"}``,
+            ``{"action": "suspend"}``, ``{"action": "halt", "text"}``, or
+            ``{"action": "budget"}``.
+
+        Example:
+            >>> agent = AGENT(llm=None, tools=[])
+            >>> agent._gate_call(None, {"id": "c1", "name": "x", "arguments": {}, "error": None}, None, {"vetoed": 0, "tool_calls": 0})
+            {'action': 'answer', 'text': "Error: tool 'x' is not available."}
+        """
+        name = call["name"]
+        arguments = call["arguments"]
+        if call.get("error"):
+            text = "Error: invalid arguments for '{}': {}".format(name, call["error"])
+            return {"action": "answer", "text": text}
+        if name not in self._tool_map or (self.allow is not None and name not in self.allow):
+            text = "Error: tool '{}' is not available.".format(name)
+            return {"action": "answer", "text": text}
+        if self.on_tool_call and self.on_tool_call(name, arguments) is False:
+            state["vetoed"] += 1
+            memory.add_log("Tool call blocked by hook: {}".format(name))
+            text = "Blocked: '{}' was not permitted by the host.".format(name)
+            return {"action": "answer", "text": text}
+
+        mode, spec = self._policy_for(name, arguments)
+        if mode == "deny":
+            state["vetoed"] += 1
+            text = "Denied: policy does not allow '{}'.".format(name)
+            if spec.get("halt"):
+                return {"action": "halt", "text": text}
+            return {"action": "answer", "text": text}
+        if self._needs_approval(mode, spec, arguments):
+            approved = self._approved(decision, call["id"])
+            if approved is None:
+                return {"action": "suspend"}
+            if not approved:
+                state["vetoed"] += 1
+                text = "Denied: approver rejected '{}'.".format(name)
+                return {"action": "answer", "text": text}
+
+        if self._over_budget(state, "max_tool_calls", "tool_calls", extra=planned):
+            return {"action": "budget"}
+        return {"action": "run"}
+
+    def _answer_call(self, memory, call, text):
+        """
+        Write one tool answer and run the checkpoint hook.
+
+        Args:
+            memory: MEMORY for this run.
+            call (dict): A call from ``_read_call``.
+            text (str): The answer the model will see.
+
+        Example:
+            >>> # agent._answer_call(memory, call, "5")  # doctest: +SKIP
+        """
+        memory.add_msg("tool", text, tool_call_id=call["id"], name=call["name"])
+        self._run_checkpoint(memory)
+
     def _process_calls(self, memory, calls, decision, state):
         """
         Answer each pending tool call; return a terminal status or ``None``.
 
         ``None`` means every call was answered and the model should run again.
         """
-        for idx, call in enumerate(calls):
-            call_id = call.get("id")
-            name = call.get("name", "")
-            arguments = call.get("arguments") or {}
-            if isinstance(call.get("function"), dict):
-                # Wire-format call (hand-built or imported transcript).
-                name = call["function"].get("name", "")
-                raw = call["function"].get("arguments", "")
-                try:
-                    arguments = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or {})
-                except ValueError as e:
-                    call = dict(call, arguments_error=str(e))
+        for idx, raw in enumerate(calls):
+            call = self._read_call(raw)
+            verdict = self._gate_call(memory, call, decision, state)
+            action = verdict["action"]
 
-            def answer(text):
-                memory.add_msg("tool", text, tool_call_id=call_id, name=name)
-                self._run_checkpoint(memory)
-
-            if call.get("arguments_error"):
-                answer("Error: invalid arguments for '{}': {}".format(name, call["arguments_error"]))
+            if action == "answer":
+                self._answer_call(memory, call, verdict["text"])
                 continue
-            if name not in self._tool_map or (self.allow is not None and name not in self.allow):
-                answer("Error: tool '{}' is not available.".format(name))
-                continue
-            if self.on_tool_call and self.on_tool_call(name, arguments) is False:
-                state["vetoed"] += 1
-                memory.add_log("Tool call blocked by hook: {}".format(name))
-                answer("Blocked: '{}' was not permitted by the host.".format(name))
-                continue
-
-            mode, spec = self._policy_for(name, arguments)
-            if mode == "deny":
-                state["vetoed"] += 1
-                answer("Denied: policy does not allow '{}'.".format(name))
-                if spec.get("halt"):
-                    self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
-                    return "vetoed"
-                continue
-            if self._needs_approval(mode, spec, arguments):
-                verdict = self._approved(decision, call_id)
-                if verdict is None:
-                    memory.suspend(
-                        "approval_required",
-                        pending={
-                            "call_id": call_id, "name": name, "arguments": arguments,
-                            "remaining": [c.get("id") for c in calls[idx + 1:]],
-                        },
-                    )
-                    return "suspended"
-                if not verdict:
-                    state["vetoed"] += 1
-                    answer("Denied: approver rejected '{}'.".format(name))
-                    continue
-
-            if self._over_budget(state, "max_tool_calls", "tool_calls", extra=0):
+            if action == "halt":
+                self._answer_call(memory, call, verdict["text"])
+                self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
+                return "vetoed"
+            if action == "suspend":
+                memory.suspend(
+                    "approval_required",
+                    pending={
+                        "call_id": call["id"],
+                        "name": call["name"],
+                        "arguments": call["arguments"],
+                        "remaining": [item.get("id") for item in calls[idx + 1:]],
+                    },
+                )
+                return "suspended"
+            if action == "budget":
                 self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
                 return "budget_exhausted"
 
             result = self._execute_tool(
-                name, arguments,
-                context={"call_id": call_id, "memory": memory, "agent": self},
+                call["name"],
+                call["arguments"],
+                context={"call_id": call["id"], "memory": memory, "agent": self},
             )
             state["tool_calls"] += 1
-            text = result if isinstance(result, str) else json.dumps(result, default=str)
-            answer(text)
+            if isinstance(result, str):
+                text = result
+            else:
+                text = json.dumps(result, default=str)
+            self._answer_call(memory, call, text)
         return None
 
     def _finish(self, memory, status, state):
