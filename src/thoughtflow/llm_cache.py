@@ -129,6 +129,44 @@ def apply_cache_markers(messages, service):
     return [_transform_message_for_provider(m, service) for m in messages]
 
 
+def mark_for_cache(messages, service, cache):
+    """
+    Add cache markers to the stable prefix when the caller asks for ``"auto"``.
+
+    Args:
+        messages (list): Message dicts (not mutated).
+        service (str): ThoughtFlow service name.
+        cache (str or None): None or ``"auto"``.
+
+    Returns:
+        list: ``messages`` itself, or a new list in which the last leading
+        system message and the newest message are copies marked ``cache=True``. Only services
+        with explicit breakpoints (``anthropic``) are marked.
+
+    Raises:
+        ValueError: Any other ``cache`` value.
+    """
+    if cache is None:
+        return messages
+    if cache != "auto":
+        raise ValueError("cache must be None or 'auto'")
+    if service not in _CACHE_BLOCK_SERVICES:
+        return messages
+    # Providers allow only a few breakpoints: the end of the leading system
+    # prompt, and the newest message
+    system_end = None
+    for position, message in enumerate(messages):
+        if message.get("role") != "system":
+            break
+        system_end = position
+    marked = []
+    for position, message in enumerate(messages):
+        if position in (system_end, len(messages) - 1):
+            message = dict(message, cache=True)
+        marked.append(message)
+    return marked
+
+
 def strip_cache_markers(msg_list):
     """
     Remove cache hints for record/replay exchange keys.

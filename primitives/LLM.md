@@ -31,7 +31,15 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 | `default_params` | Dict of defaults merged first; explicit keywords win on conflict |
 | `**kwargs` | Default model + transport params (see buckets below) |
 
-`timeout`, `api_key`, `max_retries`, and `retries` raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option.
+`timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout`, `key`, and `retry`. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
+
+`raise_errors` (default `False`): when True, `call` raises `ChatError` (also exported as `LLMError`) for a failed request in place of returning `[]`. The error carries `status`, `body`, `retryable`, `kind` (`auth`, `rate_limit`, `timeout`, `server`, `bad_request`, `network`, `aborted`, or `None`), and `retry_after`. An instance is callable: `llm(msgs)` is `llm.call(msgs)`. `LLM.cassette(path, model_id="openai:gpt-4o", key=...)` records or replays without a `live=` factory.
+
+Resilience options, all `None` by default, and with `None` none of the machinery exists: `retry` (count, or a dict with `max`, `rate_limit_max`, `backoff_s`, `max_backoff_s`, `honor_retry_after`, `on_timeout`), `deadline_s` (whole call, retries included), `stall_s` (streams only), and `on_rejected_param="strip_once"`. Streams retry only before their first chunk. With `deadline_s` or `stall_s`, `call()` does not honor proxy environment variables. `THOUGHT` retries multiply with these. `chat(..., on_event=fn)` streams to `fn` and returns the final message.
+
+Accounting options, all `None` by default: `prices` (per million tokens: `input`, `output`, optional `cache_read` and `cache_write`), `ledger` (a shared `UsageLedger` with `add`, `snapshot`, `reset`), and `calibrator` (a `TokenCalibrator`). `standard_usage(record)` gives one usage shape for every provider. `estimate_tokens(messages, tools=None, ratio=4.0)` is the tokenizer-free estimate.
+
+Wire options, both `None` by default: `profile` (per-model facts: `max_tokens_field`, `thinking_format`, `thinking_key`, `thinking_level_map`, `sampling`, `context_window`, `max_output_tokens`; unknown keys raise `ValueError`) and `redact` (a function of one message dict, applied to a copy before sending and recording). `chat(..., cache="auto")` marks the stable prefix for providers with explicit cache markers. See `docs/concepts/llm.md`.
 
 ### Param buckets
 
@@ -144,7 +152,26 @@ for event in llm.chat(messages, tools=tools, stream=True, cancel=cancel):
         message = event["message"]   # finish_reason is "aborted" if cancel was set
 ```
 
-A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai`, `openrouter`, and `groq` (any `base_url`), plus `ollama`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
+A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai`, `openrouter`, and `groq` (any `base_url`), `ollama`, and natively `anthropic` and `gemini`; `LLM("openai:...", api="responses")` uses the Responses API. `AGENT` stays on the text protocol for Anthropic and Gemini unless `protocol="native"` or a governance option is set. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
+
+### Chat dialects
+
+A `ChatDialect` holds the part of `chat()` that differs between providers. Timeouts, retries, cancel, recording, and usage stay in `LLM`. Pass one as `LLM(dialect=...)` to talk to a protocol ThoughtFlow does not know; it then works with any service name, and `AGENT` uses native tool calls with that client.
+
+| Member | Contract |
+|--------|----------|
+| `name` | Short string that tags this dialect's `provider_state` |
+| `build_request(llm, messages, tools, wire, transport, stream)` | Returns `(url, headers, payload)` |
+| `new_state()` | A dict with at least `content`, `reasoning`, `tool_calls`, `finish_reason` |
+| `feed(state, chunk, whole)` | Folds one parsed JSON object in; returns stream events |
+| `finish(llm, state, aborted)` | Returns the message dict |
+| `read_response(llm, response)` | Optional override for non-streaming bodies |
+
+A message may carry `provider_state = {"dialect": name, "data": ...}` (JSON-safe) for things the provider must get back. `AGENT` stores it with tool calls, `MEMORY` returns it in `get_llm_msgs`, and a dialect ignores state that is not its own. Set `supports_chat = True` or `False` on your own client object to tell `AGENT` which protocol to use.
+
+### Testing without a provider
+
+`thoughtflow.testing.ScriptedLLM(script)` is an `LLM` that answers from a list or a function, for errors, delays, cut-off replies, and broken tool arguments. It records each request on `calls`. It is not imported by `import thoughtflow`.
 
 ## Relationship to Other Primitives
 
@@ -152,6 +179,6 @@ LLM is consumed by THOUGHT, AGENT, and CHAT. EMBED mirrors the record/replay sea
 
 ## Considerations for Future Development
 
-- Streaming for Anthropic and Gemini native SSE
+- Native streaming for Anthropic and Gemini in `call()` (`chat()` has it)
 - Gemini context cache API (separate from message cache markers)
 - OpenAI Responses API (`OpenAIResponsesLLM`) — deferred

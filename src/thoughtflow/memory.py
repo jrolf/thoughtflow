@@ -562,6 +562,8 @@ class MEMORY:
         tool_calls=None,
         tool_call_id=None,
         name=None,
+        provider_state=None,
+        reasoning=None,
     ):
         """
         Add a message event with channel tracking and optional structured tool fields.
@@ -579,6 +581,10 @@ class MEMORY:
             tool_call_id: Optional string ID linking a ``tool`` role message to its
                 preceding assistant tool call. Required when ``role == 'tool'``.
             name: Optional sender or tool name stored on the message event.
+            provider_state: Optional ``{"dialect", "data"}`` dict from
+                ``LLM.chat()``, returned to the provider with this message.
+            reasoning: Optional reasoning text to keep. It is stored only and
+                is never sent back to a model.
         """
         if role not in self.valid_roles:
             raise ValueError("Invalid role '{}'. Must be one of: {}".format(role, sorted(self.valid_roles)))
@@ -630,6 +636,10 @@ class MEMORY:
             msg['name'] = str(name)
         if metadata:
             msg['metadata'] = metadata
+        if provider_state is not None:
+            msg['provider_state'] = copy.deepcopy(provider_state)
+        if reasoning:
+            msg['reasoning'] = str(reasoning)
         self._store_event('msg', msg)
 
     def add_augment(
@@ -932,6 +942,8 @@ class MEMORY:
             out['tool_call_id'] = event['tool_call_id']
         if event.get('name'):
             out['name'] = event['name']
+        if event.get('provider_state') is not None:
+            out['provider_state'] = copy.deepcopy(event['provider_state'])
         return out
 
     def get_llm_msgs(
@@ -2262,7 +2274,31 @@ class MEMORY:
         }
         return data
 
-    def to_dict(self, slim=False, keep_recent_turns=None):
+    @staticmethod
+    def _redact_export(data, redact):
+        """
+        Run ``redact`` over the message events of an export, copying as it goes.
+
+        Args:
+            data (dict): From ``_export_data``; may share objects with memory.
+            redact (callable): Takes a message event dict and returns it cleaned.
+
+        Returns:
+            dict: A new export dict. The live memory is untouched.
+        """
+        events = {}
+        for stamp, event in data['events'].items():
+            if event.get('type', 'msg') == 'msg':
+                cleaned = redact(copy.deepcopy(event))
+                # A hook that builds a fresh dict must not lose what loading needs
+                for name in ('stamp', 'type', 'role', 'mode', 'channel', 'dt_bog', 'dt_utc'):
+                    if name in event:
+                        cleaned.setdefault(name, event[name])
+                event = cleaned
+            events[stamp] = event
+        return dict(data, events=events)
+
+    def to_dict(self, slim=False, keep_recent_turns=None, redact=None):
         """
         Export memory as a plain, JSON-safe dict.
 
@@ -2274,6 +2310,7 @@ class MEMORY:
         Args:
             slim: Same meaning as ``to_json``.
             keep_recent_turns: Same meaning as ``to_json``.
+            redact: Same meaning as ``to_json``.
 
         Returns:
             dict: JSON-safe export of this memory.
@@ -2283,10 +2320,12 @@ class MEMORY:
             restored = MEMORY.from_dict(record["memory"])
         """
         data = self._export_data(slim=slim, keep_recent_turns=keep_recent_turns)
+        if redact is not None:
+            data = self._redact_export(data, redact)
         # Round-trip so the snapshot is JSON-safe and independent of live state.
         return json.loads(json.dumps(data, ensure_ascii=False))
 
-    def to_json(self, filename=None, indent=2, slim=False, keep_recent_turns=None):
+    def to_json(self, filename=None, indent=2, slim=False, keep_recent_turns=None, redact=None):
         """
         Export memory to JSON format (optionally slimmed for serverless transport).
         
@@ -2305,6 +2344,9 @@ class MEMORY:
             keep_recent_turns: Optional non-negative integer; when provided (with or
                 without ``slim=True``), retains ``log`` and ``ref`` events at or after
                 the N-th most recent ``user`` message and drops older bookkeeping.
+            redact: Optional ``fn(message) -> message`` applied to a copy of
+                every message event. Logs, variables, and recorded exchanges
+                are not passed to it.
         
         Returns:
             JSON string if filename is None, else None
@@ -2317,6 +2359,8 @@ class MEMORY:
             slim_json = memory.to_json(slim=True, indent=None)
         """
         data = self._export_data(slim=slim, keep_recent_turns=keep_recent_turns)
+        if redact is not None:
+            data = self._redact_export(data, redact)
         json_str = json.dumps(data, indent=indent, ensure_ascii=False)
         
         if filename:
@@ -3408,6 +3452,8 @@ class _MemoryScope:
         tool_calls=None,
         tool_call_id=None,
         name=None,
+        provider_state=None,
+        reasoning=None,
     ):
         """Append a message tagged with ``actor`` and routed to ``write_room`` by default."""
         meta = dict(metadata or {})
@@ -3425,6 +3471,8 @@ class _MemoryScope:
             tool_calls=tool_calls,
             tool_call_id=tool_call_id,
             name=name,
+            provider_state=provider_state,
+            reasoning=reasoning,
         )
 
     def add_augment(

@@ -39,13 +39,17 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 
 | Module / Subpackage | Exports | Responsibility |
 |---------------------|---------|----------------|
-| `__init__.py` | All 51 public symbols | Single flat namespace (`from thoughtflow import ...`) |
+| `__init__.py` | All public symbols | Single flat namespace (`from thoughtflow import ...`) |
 | `memory.py` | `MEMORY` (`_MemoryScope` via `.scope()`) | Event-sourced state log, causal `_seq` ordering, variable histories, `upsert()` & metadata, `find_vars()`, `>10KB` zlib object store, RAG augments, typed `emit()` events, token-budgeted `get_llm_msgs`, non-destructive `compact()`, `to_json(slim=True)`, `merge()`, atomic `save()`, idempotent `suspend()` / `resolve_suspension()`, and zero-copy multi-party scopes |
 | `message.py` | `Message`, `MessageList`, `normalize_messages` | Optional structured message dataclass supporting `assistant` `tool_calls` and `tool` `tool_call_id` |
 | `llm.py` | `LLM`, `OpenAICompatibleLLM`, `ReplayLLM`, `ReplayMissError` | Multi-provider text generation (`call`), streaming, native `output_schema`, `last_finish_reason`, thread-safe `usage` ledger, `LLM.cassette()`, and `kind='chat'` record/replay |
 | `llm_chat.py` | `ChatError` (+ `LLM.chat` internals) | Structured OpenAI-compatible completion (`content`, separate `reasoning`, native `tool_calls`, `finish_reason`, `usage`), typed SSE stream events, and cross-thread `cancel=` socket shutdown via `http.client` |
+| `llm_dialects.py` | `ChatDialect`, `OpenAIDialect`, `AnthropicDialect`, `GeminiDialect`, `OpenAIResponsesDialect` | The provider-specific half of `LLM.chat` (URL, headers, body, response parsing), including the native Anthropic, Gemini, and Responses protocols |
+| `llm_resilience.py` | Internal helpers | Opt-in retries, deadlines, stall limits, and rejected-parameter stripping |
+| `tokens.py` | `estimate_tokens`, `TokenCalibrator` | Tokenizer-free token estimates, calibrated from real usage |
 | `llm_params.py` | Internal helpers | Unified parameter bucket pipeline (`LLM_RESERVED_KEYS`, `merge_call_params`, `split_call_params`, `normalize_usage`, `normalize_reasoning_params`) |
 | `llm_cache.py` | `cached_system`, `cached_message` | Provider-agnostic prompt-caching message markers and Anthropic `cache_control` wire adapter |
+| `testing.py` | `ScriptedLLM` (import from `thoughtflow.testing`) | A scripted `LLM` test double for errors, delays, cut-off replies, and tool calls |
 | `providers/` | `GroqLLM`, `CerebrasLLM`, `OpenRouterLLM` | Thin `LLM` subclasses encoding production provider defaults (see [`providers/README.md`](providers/README.md)) |
 | `embed.py` | `EMBED`, `ReplayEMBED`, `cosine_similarity`, `cosine_retrieve` | Multi-provider vector embeddings (single & batch), `kind='embed'` record/replay, and stdlib cosine retrieval helpers |
 | `dm.py` | `DM`, `ReplayDM`, `DecisionError` | Multi-provider structured System-One decision models (`choice`, `noul`, `score`, `box`), cross-vendor linear concentration & margin normalization, `DM.from_llm()` fallback, and `kind='decide'` record/replay |
@@ -54,7 +58,7 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 | `action.py` | `ACTION` | Imperative external side-effect wrapper with timing, out-of-band `{name}_status` / `{name}_error` / `{name}_outcome`, and canonical `{name}_result` storage |
 | `actions/` | 14 `ACTION` subclasses | Concrete stdlib verbs: `SAY`, `ASK`, `NOTIFY`, `SEARCH`, `FETCH`, `SCRAPE`, `READ`, `WRITE`, `POST`, `SLEEP`, `WAIT`, `NOOP`, `RUN`, `CALL` (see [`actions/README.md`](actions/README.md)) |
 | `tool.py` | `TOOL`, `ReplayTOOL` | JSON-Schema callable wrapper with `needs_context=True`, `TOOL.from_action(..., memory=)`, and hermetic `kind='tool'` record/replay/splice |
-| `mcp.py` | `MCP` | Stdlib JSON-RPC 2.0 Model Context Protocol client (`stdio` shell/argv + `http`, `prefix=` namespacing, `isError` surfacing) |
+| `mcp.py` | `MCP` | Stdlib JSON-RPC 2.0 Model Context Protocol client (`stdio` shell/argv + Streamable HTTP, typed `MCPError`s, `prefix=` namespacing, `isError` surfacing) |
 | `agent.py` | `AGENT`, `tool_loop` | Autonomous tool loop: governed write-ahead native `LLM.chat()` protocol (`allow`, `policy`, `budget`, `checkpoint`, `decision=` resume) with automatic text-JSON fallback |
 | `agents/` | `ReactAgent`, `ReflectAgent`, `PlanActAgent` | Methodology subclasses extending `AGENT` (see [`agents/README.md`](agents/README.md)) |
 | `delegate.py` | `DELEGATE`, `map_thought` | Multi-agent routing (`handoff`, `dispatch`, `dispatch_many`, `broadcast`) and parallel `map_thought` fan-out over isolated `memory.copy()` clones |

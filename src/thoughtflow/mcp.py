@@ -6,7 +6,14 @@ as TOOL instances that integrate seamlessly with the rest of ThoughtFlow.
 
 The MCP protocol uses JSON-RPC 2.0 over two possible transports:
 - Stdio: launches the server as a subprocess, communicates via stdin/stdout
-- HTTP+SSE: connects to a remote server via HTTP for requests and SSE for responses
+- Streamable HTTP: POSTs each request; the reply is one JSON body or an SSE stream
+
+Over HTTP the client performs the ``initialize`` handshake before its first
+request (not at construction) and echoes ``Mcp-Session-Id``. A server that
+rejects ``initialize`` is treated as a plain JSON-RPC endpoint.
+
+Every failure raises ``MCPError``, a ``RuntimeError``; the subclasses say
+whether to sign in, check the address, or wait longer.
 
 This implementation uses only the Python standard library (subprocess, urllib,
 json, threading) — no third-party MCP SDK required.
@@ -15,9 +22,11 @@ json, threading) — no third-party MCP SDK required.
 from __future__ import annotations
 
 import collections
+import http.client
 import json
 import os
 import queue
+import socket
 import subprocess
 import threading
 import time
@@ -25,6 +34,34 @@ import urllib.request
 import urllib.error
 
 from thoughtflow.tool import TOOL
+
+# Marks "the caller did not pass timeout", which None cannot do: None is a
+# request to wait forever.
+_UNSET = object()
+
+
+class MCPError(RuntimeError):
+    """
+    An MCP request failed. Catching ``RuntimeError`` still works.
+
+    Example:
+        >>> try:
+        ...     mcp.call_tool("read_file", {"path": "a"})
+        ... except MCPError as error:
+        ...     print(error)
+    """
+
+
+class MCPAuthRequired(MCPError):
+    """The HTTP server answered 401 or 403; send credentials in ``headers``."""
+
+
+class MCPUnreachable(MCPError):
+    """The server could not be reached, or its process is gone."""
+
+
+class MCPTimeout(MCPError, TimeoutError):
+    """The server did not answer within ``timeout``."""
 
 
 class MCP:
@@ -36,11 +73,12 @@ class MCP:
     its available tools, and returns them as TOOL instances that can be passed
     directly to an AGENT.
 
-    Supports two transports:
+    Supports two transports (HTTP is MCP's Streamable HTTP):
     - **Stdio:** The server is a local command launched as a subprocess.
       Communication happens over stdin/stdout using JSON-RPC 2.0.
-    - **HTTP+SSE:** The server is a remote URL. Requests are sent via HTTP
-      POST; responses may come via Server-Sent Events.
+    - **Streamable HTTP:** The server is a remote URL. Requests are sent via HTTP
+      POST; each reply is a JSON body or a Server-Sent Events stream. The
+      constructor makes no network call.
 
     The transport is auto-detected from the server argument: if it starts with
     'http://' or 'https://', HTTP+SSE is used; otherwise it is treated as a
@@ -62,7 +100,7 @@ class MCP:
         ...     tools = mcp.list_tools()
     """
 
-    def __init__(self, server, env=None, headers=None, timeout=60, prefix=None):
+    def __init__(self, server, env=None, headers=None, timeout=_UNSET, prefix=None):
         """
         Initialize an MCP client and connect to the server.
 
@@ -75,9 +113,11 @@ class MCP:
             headers (dict, optional): Extra HTTP headers sent with every request
                 to an HTTP server (for example an Authorization header). Ignored
                 for stdio servers.
-            timeout (float, optional): Seconds to wait for each request on
-                both transports (default 60). Pass ``None`` to wait forever
-                on stdio. A stdio timeout terminates the subprocess.
+            timeout (float, optional): Seconds to wait for each request. When
+                not given, HTTP requests wait 60 seconds and stdio requests
+                wait without a limit. A value applies to both transports, and
+                ``None`` waits forever. A stdio timeout terminates the
+                subprocess.
             prefix (str, optional): Optional namespace prefix prepended to
                 discovered ``TOOL.name`` values (e.g. ``'metrics__'``) so tools
                 from multiple federated MCP servers do not collide, while still
@@ -89,19 +129,25 @@ class MCP:
         self._request_id = 0
         self._env = env
         self._headers = dict(headers or {})
-        self._timeout = timeout
         self._stdout_queue = None
         self._stderr_lines = collections.deque(maxlen=200)
+        self._http_ready = False
+        self._http_lock = threading.Lock()
+        self._session_id = None
 
         # Auto-detect transport
         if isinstance(server, str) and (
             server.startswith("http://") or server.startswith("https://")
         ):
             self.transport = "http"
+            self._timeout = 60 if timeout is _UNSET else timeout
             self._base_url = server.rstrip("/")
             self._process = None
         else:
             self.transport = "stdio"
+            # Local tools may legitimately run for minutes, so there is no
+            # limit unless the caller asks for one
+            self._timeout = None if timeout is _UNSET else timeout
             self._base_url = None
             self._process = None
             self._connect_stdio()
@@ -134,22 +180,27 @@ class MCP:
         # Send the initialize handshake. If it fails, close the subprocess
         # so a hung or crashed server does not leak a process.
         try:
-            try:
-                from importlib.metadata import version as _pkg_version
-                tf_version = _pkg_version("thoughtflow")
-            except Exception:
-                tf_version = "0.3.3"
-            self._jsonrpc_call("initialize", {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "thoughtflow", "version": tf_version},
-            })
+            self._jsonrpc_call("initialize", self._initialize_params("2024-11-05"))
 
             # Send initialized notification (no response expected)
             self._jsonrpc_notify("notifications/initialized", {})
         except Exception:
             self.close()
             raise
+
+    @staticmethod
+    def _initialize_params(protocol_version):
+        """The ``initialize`` parameters, naming this library and its version."""
+        try:
+            from importlib.metadata import version as _pkg_version
+            tf_version = _pkg_version("thoughtflow")
+        except Exception:
+            tf_version = "0.3.4"
+        return {
+            "protocolVersion": protocol_version,
+            "capabilities": {},
+            "clientInfo": {"name": "thoughtflow", "version": tf_version},
+        }
 
     def _start_stdio_readers(self, process):
         """
@@ -229,7 +280,7 @@ class MCP:
             dict: The 'result' field from the JSON-RPC response.
 
         Raises:
-            RuntimeError: If the response contains an error.
+            MCPError: If the response contains an error.
         """
         if self.transport == "stdio":
             return self._stdio_call(method, params)
@@ -271,11 +322,12 @@ class MCP:
             dict: The 'result' field from the response.
 
         Raises:
-            RuntimeError: If the server returns an error or the process is dead.
-            TimeoutError: If the server does not answer within ``timeout``.
+            MCPError: If the server returns an error.
+            MCPUnreachable: If the process is dead.
+            MCPTimeout: If the server does not answer within ``timeout``.
         """
         if not self._process or self._process.poll() is not None:
-            raise RuntimeError("MCP stdio process is not running.")
+            raise MCPUnreachable("MCP stdio process is not running.")
 
         req_id = self._next_id()
         msg = {
@@ -316,7 +368,7 @@ class MCP:
             if response.get("id") == req_id:
                 if "error" in response:
                     err = response["error"]
-                    raise RuntimeError("MCP error: {} ({})".format(
+                    raise MCPError("MCP error: {} ({})".format(
                         err.get("message", "Unknown"), err.get("code", "?")
                     ))
                 return response.get("result", {})
@@ -333,8 +385,8 @@ class MCP:
             bytes: One stdout line.
 
         Raises:
-            TimeoutError: If the deadline passes first.
-            RuntimeError: If the server closed stdout.
+            MCPTimeout: If the deadline passes first.
+            MCPUnreachable: If the server closed stdout.
         """
         if deadline is None:
             raw_line = self._stdout_queue.get()
@@ -342,7 +394,7 @@ class MCP:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.close()
-                raise TimeoutError(
+                raise MCPTimeout(
                     "MCP server did not answer {!r} within {} seconds.{}".format(
                         method, self._timeout, self._stderr_hint()
                     )
@@ -351,23 +403,20 @@ class MCP:
                 raw_line = self._stdout_queue.get(timeout=remaining)
             except queue.Empty:
                 self.close()
-                raise TimeoutError(
+                raise MCPTimeout(
                     "MCP server did not answer {!r} within {} seconds.{}".format(
                         method, self._timeout, self._stderr_hint()
                     )
                 )
         if raw_line is None:
-            raise RuntimeError(
+            raise MCPUnreachable(
                 "MCP server closed stdout unexpectedly.{}".format(self._stderr_hint())
             )
         return raw_line
 
     def _http_call(self, method, params=None):
         """
-        Send a JSON-RPC call over the HTTP transport.
-
-        Posts a JSON-RPC request to the server's HTTP endpoint and parses
-        the JSON response.
+        Send a JSON-RPC call over Streamable HTTP, once.
 
         Args:
             method (str): The JSON-RPC method name.
@@ -377,38 +426,137 @@ class MCP:
             dict: The 'result' field from the response.
 
         Raises:
-            RuntimeError: If the server returns an error.
+            MCPError: If the server returns an error (see the subclasses).
         """
-        req_id = self._next_id()
-        msg = {
-            "jsonrpc": "2.0",
-            "method": method,
-            "id": req_id,
-        }
+        self._prepare_http()
+        msg = {"jsonrpc": "2.0", "method": method, "id": self._next_id()}
         if params is not None:
             msg["params"] = params
+        return self._read_result(self._post(msg))
 
-        data = json.dumps(msg).encode("utf-8")
+    def _prepare_http(self):
+        """
+        Do the handshake before the first HTTP request.
+
+        A server that answers ``initialize`` with an error is an older plain
+        JSON-RPC endpoint, so requests go to it as they always did. Sign-in,
+        connection, and timeout failures are raised, and tried again next time.
+        """
+        with self._http_lock:
+            if self._http_ready:
+                return
+            try:
+                hello = {
+                    "jsonrpc": "2.0", "method": "initialize", "id": self._next_id(),
+                    "params": self._initialize_params("2025-03-26"),
+                }
+                self._read_result(self._post(hello))
+                self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
+            except (MCPAuthRequired, MCPUnreachable, MCPTimeout):
+                raise
+            except MCPError:
+                self._session_id = None
+            self._http_ready = True
+
+    def _post(self, msg):
+        """
+        POST one JSON-RPC message and collect the reply.
+
+        Args:
+            msg (dict): A request (has ``id``) or a notification.
+
+        Returns:
+            dict or str: The reply document from an event stream, or the raw
+            body text of a plain reply. Empty for a notification.
+
+        Raises:
+            MCPError: Or one of its subclasses.
+        """
         headers = {"Content-Type": "application/json"}
+        if not any(name.lower() == "accept" for name in self._headers):
+            headers["Accept"] = "application/json, text/event-stream"
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
         headers.update(self._headers)
+        request = urllib.request.Request(
+            self._base_url, data=json.dumps(msg).encode("utf-8"), headers=headers)
 
-        req = urllib.request.Request(self._base_url, data=data, headers=headers)
+        deadline = None
+        if self._timeout is not None:
+            deadline = time.monotonic() + self._timeout
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:
-                body = resp.read().decode("utf-8")
-                response = json.loads(body)
+            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+                reply_headers = getattr(response, "headers", None)
+                session_id = None
+                content_type = None
+                if reply_headers is not None:
+                    session_id = reply_headers.get("Mcp-Session-Id")
+                    content_type = reply_headers.get("Content-Type")
+                if isinstance(session_id, str) and session_id:
+                    self._session_id = session_id
+                # A notification is only acknowledged (202 or an empty body)
+                if "id" not in msg:
+                    return ""
+                if isinstance(content_type, str) and "text/event-stream" in content_type:
+                    return self._read_events(response, msg["id"], deadline)
+                return response.read().decode("utf-8")
+        except MCPError:
+            raise
         except urllib.error.HTTPError as e:
-            error_body = e.read().decode("utf-8")
-            raise RuntimeError("MCP HTTP error {}: {}".format(e.code, error_body))
+            error_body = e.read().decode("utf-8", errors="replace")
+            failure = MCPAuthRequired if e.code in (401, 403) else MCPError
+            raise failure("MCP HTTP error {}: {}".format(e.code, error_body))
         except Exception as e:
-            raise RuntimeError("MCP HTTP request failed: {}".format(e))
+            cause = getattr(e, "reason", e)
+            if isinstance(cause, (socket.timeout, TimeoutError)):
+                failure = MCPTimeout
+            elif isinstance(e, (OSError, http.client.HTTPException)):
+                failure = MCPUnreachable
+            else:
+                failure = MCPError
+            raise failure("MCP HTTP request failed: {}".format(e))
 
-        if "error" in response:
-            err = response["error"]
-            raise RuntimeError("MCP error: {} ({})".format(
+    def _read_events(self, response, request_id, deadline):
+        """
+        Read an event stream until the reply to ``request_id`` arrives.
+
+        Server notifications and other messages before it are skipped. The
+        stream is not read past the reply, since a server may keep it open.
+        """
+        data = []
+        while True:
+            raw = response.readline()
+            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+            if line.startswith("data:"):
+                data.append(line[5:].lstrip())
+            elif not line and data:
+                try:
+                    document = json.loads("\n".join(data))
+                except ValueError:
+                    document = None
+                data = []
+                if isinstance(document, dict) and document.get("id") == request_id:
+                    if "result" in document or "error" in document:
+                        return document
+            if not raw:
+                raise MCPError("MCP HTTP request failed: the event stream ended without a reply.")
+            if deadline is not None and time.monotonic() > deadline:
+                raise MCPTimeout("MCP HTTP request failed: no reply within {} seconds.".format(self._timeout))
+
+    @staticmethod
+    def _read_result(reply):
+        """The ``result`` of a reply from ``_post``, raising for a JSON-RPC error."""
+        if not isinstance(reply, dict):
+            try:
+                reply = json.loads(reply)
+            except ValueError as e:
+                raise MCPError("MCP HTTP request failed: {}".format(e))
+        if "error" in reply:
+            err = reply["error"]
+            raise MCPError("MCP error: {} ({})".format(
                 err.get("message", "Unknown"), err.get("code", "?")
             ))
-        return response.get("result", {})
+        return reply.get("result", {})
 
     def list_tools(self, prefix=None):
         """
@@ -501,7 +649,7 @@ class MCP:
                 detail = content[0].get("text", "Unknown error")
             else:
                 detail = str(content)
-            raise RuntimeError("MCP tool '{}' error: {}".format(name, detail))
+            raise MCPError("MCP tool '{}' error: {}".format(name, detail))
         if len(content) == 1 and content[0].get("type") == "text":
             return content[0].get("text", "")
         return content

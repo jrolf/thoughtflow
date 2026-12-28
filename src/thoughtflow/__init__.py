@@ -47,9 +47,18 @@ Basic Usage:
 from __future__ import annotations
 
 # Core primitives
-from thoughtflow.llm import LLM, OpenAICompatibleLLM, ReplayLLM, ReplayMissError
-from thoughtflow.llm_chat import ChatError
-from thoughtflow.llm_cache import cached_system, cached_message
+from thoughtflow.llm import LLM, OpenAICompatibleLLM, ReplayLLM, ReplayMissError, UsageLedger
+from thoughtflow.llm_params import standard_usage
+from thoughtflow.tokens import TokenCalibrator, estimate_tokens
+from thoughtflow.llm_chat import ChatError, LLMError, drop_private_keys
+from thoughtflow.llm_dialects import (
+    ChatDialect,
+    OpenAIDialect,
+    AnthropicDialect,
+    GeminiDialect,
+    OpenAIResponsesDialect,
+)
+from thoughtflow.llm_cache import cached_system, cached_message, apply_cache_markers
 from thoughtflow.providers import GroqLLM, CerebrasLLM, OpenRouterLLM
 from thoughtflow.embed import EMBED, ReplayEMBED, cosine_similarity, cosine_retrieve
 from thoughtflow.dm import DM, ReplayDM, DecisionError
@@ -58,7 +67,7 @@ from thoughtflow.thought import THOUGHT
 from thoughtflow.thoughts import DECIDE, PLAN, run_plan
 from thoughtflow.action import ACTION
 from thoughtflow.tool import TOOL, ReplayTOOL
-from thoughtflow.mcp import MCP
+from thoughtflow.mcp import MCP, MCPError, MCPAuthRequired, MCPUnreachable, MCPTimeout
 from thoughtflow.agent import AGENT, tool_loop
 from thoughtflow.agents import ReactAgent, ReflectAgent, PlanActAgent
 from thoughtflow.delegate import DELEGATE, map_thought
@@ -114,7 +123,7 @@ try:
 
     __version__ = _get_version("thoughtflow")
 except Exception:
-    __version__ = "0.3.3"
+    __version__ = "0.3.4"
 
 # Public API
 __all__ = [
@@ -123,12 +132,24 @@ __all__ = [
     "OpenAICompatibleLLM",
     "ReplayLLM",
     "ChatError",
+    "LLMError",
+    "UsageLedger",
+    "standard_usage",
+    "TokenCalibrator",
+    "estimate_tokens",
     "ReplayMissError",
     "GroqLLM",
     "CerebrasLLM",
     "OpenRouterLLM",
     "cached_system",
     "cached_message",
+    "apply_cache_markers",
+    "drop_private_keys",
+    "ChatDialect",
+    "OpenAIDialect",
+    "AnthropicDialect",
+    "GeminiDialect",
+    "OpenAIResponsesDialect",
     "EMBED",
     "ReplayEMBED",
     "cosine_similarity",
@@ -145,6 +166,10 @@ __all__ = [
     "TOOL",
     "ReplayTOOL",
     "MCP",
+    "MCPError",
+    "MCPAuthRequired",
+    "MCPUnreachable",
+    "MCPTimeout",
     "AGENT",
     "tool_loop",
     "ReactAgent",

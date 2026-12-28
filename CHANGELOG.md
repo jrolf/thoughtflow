@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-28
+
+The provider and request layer. Every new feature is off by default, and two default changes made in 0.3.3 are reversed, so code written for 0.3.2 or 0.3.3 keeps working.
+
+### Added
+- `AGENT(max_length_retries=...)` and `tool_loop(max_length_retries=...)` turn on finish-reason handling in the native loop. With any integer, 0 included, tool calls from a reply cut off at the output limit, or blocked by a content filter, are answered with an error and are not run; a cut-off text reply keeps its partial text in `{name}_result` with status `length`; and the model is asked again up to that many times. Without it the loop behaves as in 0.3.3 (issue #103).
+- `LLM(raise_errors=True)` makes `call()` raise a `ChatError`, also exported as `LLMError`, in place of returning an empty result. Off by default (issue #88).
+- `ChatError` carries `kind` and `retry_after` (issue #88).
+- An `LLM` instance is callable: `llm(msgs)` (issue #122).
+- `LLM.cassette(path, model_id=..., key=...)` works without a `live=` factory (issue #125).
+- Opt-in resilience on `LLM`: `retry`, `deadline_s`, `stall_s`, and `on_rejected_param="strip_once"`. Without them nothing changes (issue #93).
+- `LLM.chat(..., on_event=fn)` streams events to a callback and returns the final message (issue #94).
+- `standard_usage(record)` gives one usage shape for every provider; existing records are unchanged (issue #97).
+- `LLM(prices=...)` fills in a missing cost, and `LLM(ledger=UsageLedger())` shares a running total across clients (issues #126, #131).
+- `LLM(profile=...)` states per-model facts, including how to ask for reasoning on Anthropic and Gemini. Without it, requests are unchanged (issues #95, #96).
+- `LLM.chat()` honors `cache=True` markers and takes `cache="auto"`; `apply_cache_markers` is exported. Recordings made with or without markers replay the same way (issue #98).
+- Opt-in `redact=` on `LLM` and on `MEMORY.to_json`/`to_dict`, plus `drop_private_keys` (issue #127).
+- `ChatDialect` and `LLM(dialect=...)` let `chat()` speak another provider's protocol; a client can set `supports_chat` for `AGENT` (issue #91).
+- Messages and `MEMORY.add_msg` can carry `provider_state`, which `AGENT` keeps with tool calls; `add_msg` also takes `reasoning` (issue #92).
+- `LLM.chat()` works natively on `anthropic` and `gemini`, and on OpenAI's Responses API with `api="responses"`, including streaming, cancel, tools, and images. `AGENT(protocol="auto")` still uses the text protocol on Anthropic and Gemini; with governance options it now runs natively where it raised before (issue #90).
+- `MCP` speaks Streamable HTTP: it sends `initialize` before the first HTTP request, keeps `Mcp-Session-Id`, and reads event-stream replies. Servers that reject `initialize` are used as before (issue #85).
+- Typed MCP errors: `MCPError` (a `RuntimeError`), `MCPAuthRequired`, `MCPUnreachable`, and `MCPTimeout` (also a `TimeoutError`) (issue #134, errors only).
+- `thoughtflow.testing.ScriptedLLM`, a test double that serves `chat()` and `call()` from a script (issue #100).
+- `estimate_tokens` and `TokenCalibrator` estimate tokens without a tokenizer (issue #99).
+- Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
+- `make check-legacy` runs the unit tests of released versions against the current source.
+
+### Changed
+- `LLM(timeout=..., api_key=..., max_retries=..., retries=...)` warn with `UserWarning` in place of raising `ValueError`, so code written before 0.3.3 runs again. `api_key` is discarded so it never reaches a request body (reverses a 0.3.3 change, issue #87).
+- Stdio MCP servers wait without a limit unless `timeout` is given, as before 0.3.3. HTTP keeps its 60 second default, and stderr is still drained (reverses a 0.3.3 change, issue #86).
+- The names `raise_errors`, `retry`, `deadline_s`, `stall_s`, `on_rejected_param`, `prices`, `ledger`, `calibrator`, `profile`, `redact`, `dialect`, and `api` are now `LLM` options. They are not sent to the provider as request parameters.
+- `LLM.chat()` no longer passes a message's `cache` key through to the provider.
+- `MCP` over HTTP sends two handshake requests before the first call.
+
+### Fixed
+- `EMBED` honors `base_url` on `groq` and `openrouter` (issue #153).
+
 ## [0.3.3] - 2026-12-27
 
 ### Added
@@ -326,7 +363,8 @@ grown from MEMORY itself, with zero new concepts.
 ---
 
 <!-- Release links -->
-[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/jrolf/thoughtflow/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jrolf/thoughtflow/compare/v0.3.0...v0.3.1

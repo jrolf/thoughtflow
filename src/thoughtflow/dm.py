@@ -46,6 +46,7 @@ import urllib.error
 import urllib.request
 
 from thoughtflow._util import TRANSPORT_PARAM_KEYS, exchange_key, extract_balanced_json
+from thoughtflow.llm_chat import ChatError
 from thoughtflow.llm_params import (
     LLM_RESERVED_KEYS,
     merge_call_params,
@@ -946,11 +947,20 @@ class DM:
         llm_params = {
             k: v for k, v in call_params.items() if k not in TRANSPORT_PARAM_KEYS
         }
-        replies = (
-            self._backing_llm.call(msgs, llm_params)
-            if hasattr(self._backing_llm, "call")
-            else self._backing_llm(msgs)
-        )
+        try:
+            replies = (
+                self._backing_llm.call(msgs, llm_params)
+                if hasattr(self._backing_llm, "call")
+                else self._backing_llm(msgs)
+            )
+        except ChatError as exc:
+            # A backing LLM built with raise_errors raises where it would have
+            # returned nothing; report it the same way either way
+            if getattr(self._backing_llm, "raise_errors", False) is not True:
+                raise
+            raise DecisionError(
+                "Backing LLM call failed: {}".format(exc), retryable=True
+            ) from exc
         raw_text = replies[0] if isinstance(replies, list) and replies else str(replies or "")
         if not raw_text.strip():
             llm_err = getattr(self._backing_llm, "last_error", None)

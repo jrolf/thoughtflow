@@ -983,7 +983,7 @@ class TestOpenAICompatibleLLM:
 
 
 class TestLLMConstructorOptions:
-    """Issue #87: default_params= merges, and misnamed client options raise."""
+    """Issue #87: default_params= merges, and misnamed client options warn."""
 
     def test_default_params_dict_merges(self):
         llm = LLM("openai:gpt-4o", key="k", default_params={"max_tokens": 5})
@@ -1004,25 +1004,31 @@ class TestLLMConstructorOptions:
         llm = LLM("openai:gpt-4o", key="k", temperature=0.2)
         assert llm.default_params["temperature"] == 0.2
 
-    def test_timeout_raises_with_request_timeout_hint(self):
-        with pytest.raises(ValueError, match="request_timeout"):
+    def test_timeout_warns_with_request_timeout_hint(self):
+        with pytest.warns(UserWarning, match="request_timeout"):
             LLM("openai:gpt-4o", key="k", timeout=3)
 
-    def test_api_key_raises_with_key_hint(self):
-        with pytest.raises(ValueError, match="'key'"):
+    def test_api_key_warns_with_key_hint(self):
+        with pytest.warns(UserWarning, match="'key'"):
             LLM("openai:gpt-4o", api_key="k")
 
-    def test_max_retries_raises(self):
-        with pytest.raises(ValueError, match="no retry option"):
+    def test_max_retries_warns(self):
+        with pytest.warns(UserWarning, match="'retry'"):
             LLM("openai:gpt-4o", key="k", max_retries=2)
 
-    def test_retries_raises(self):
-        with pytest.raises(ValueError, match="no retry option"):
+    def test_retries_warns(self):
+        with pytest.warns(UserWarning, match="'retry'"):
             LLM("openai:gpt-4o", key="k", retries=2)
 
-    def test_misnamed_key_inside_default_params_raises(self):
-        with pytest.raises(ValueError, match="request_timeout"):
+    def test_misnamed_key_inside_default_params_warns(self):
+        with pytest.warns(UserWarning, match="request_timeout"):
             LLM("openai:gpt-4o", key="k", default_params={"timeout": 3})
+
+    def test_misnamed_options_are_kept_except_the_secret(self):
+        with pytest.warns(UserWarning):
+            llm = LLM("openai:gpt-4o", api_key="secret", timeout=3, max_retries=2)
+        assert llm.default_params == {"timeout": 3, "max_retries": 2}
+        assert llm.request_timeout == 120
 
     def test_openrouter_accepts_default_params(self):
         from thoughtflow.providers import OpenRouterLLM
