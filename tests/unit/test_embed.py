@@ -611,7 +611,7 @@ class TestCosineHelpers:
         assert hits[0]["item"]["id"] == "a"
 
     def test_numpy_path_matches_pure_path(self, monkeypatch):
-        numpy = pytest.importorskip("numpy")
+        pytest.importorskip("numpy")
         from thoughtflow import embed
         rng = random.Random(7)
         items = []
