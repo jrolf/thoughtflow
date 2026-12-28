@@ -1822,6 +1822,18 @@ replay_dm = DM.replay(memory)
 
 ## 🔧 Utilities
 
+### `extract_json` - Find JSON Inside Prose
+
+`extract_json(text, prefer="first")` returns the balanced JSON object or array substring, or `None`. Use `prefer="last"` when the verdict is the final JSON value in a reply. It returns text, so call `json.loads` when you need the object. `extract_balanced_json` remains available and matches `prefer="first"`.
+
+```python
+from thoughtflow import extract_json
+import json
+
+reply = 'I considered {"ok": false}. Final verdict: {"ok": true}'
+json.loads(extract_json(reply, prefer="last"))
+```
+
 ### `valid_extract` — Robust LLM Output Parsing
 
 LLMs are messy. They add prose, code fences, markdown, and formatting you didn't ask for. `valid_extract` handles all of it:
