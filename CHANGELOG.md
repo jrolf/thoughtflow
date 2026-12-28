@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+Thanks to Cortland (@cmgoffena13), whose pull requests and reports shaped most of this release.
+
+### Added
+- `LLM.chat()` supports `ollama` through its OpenAI-compatible `/v1/chat/completions` endpoint, so `AGENT(protocol="auto")` now uses native tool calls and governance options with Ollama (contributed by @cmgoffena13 via PR #77).
+
+### Changed
+- `reasoning_effort` / `reasoning` now reach Ollama instead of being silently dropped: as `reasoning_effort` in `LLM.chat()`, and as `think` in `LLM.call()` (`"none"` becomes `False`). **Upgrade note:** models that cannot think, such as `mistral:7b`, may reject the request, so remove the setting for those models (contributed by @cmgoffena13 via PR #79).
+- Contributor workflow: a `Makefile` (`make install-dev`, `make check`), a pull request template, and `AGENTS.md`. Ruff settings moved from `ruff.toml` into `pyproject.toml` with the same rules. The developer guides now match how the project works: no `ruff format`, `mypy` optional, pull requests target `develop`, and merging to `main` publishes (suggested by @cmgoffena13 in issue #78).
+
+### Fixed
+- Text-protocol tool history (`action` / `result`) is now sent to `openai`, `groq`, `openrouter`, and `ollama` as a paired assistant `tool_calls` message and `tool` result. It was previously sent as unpaired `tool` messages, which some models (such as Gemma 4) drop, so they never saw tool output. Stored MEMORY is unchanged (reported by @cmgoffena13 in issue #76).
+- `LLM.call()` honors `ollama_url`, streaming included. It previously always contacted `http://localhost:11434`.
+- `LLM.call(stream=True)` records failed requests and mid-stream error chunks in `last_error` instead of ending silently, and clears errors left by earlier calls.
+
 ## [0.3.1] - 2026-11-19
 
 Ergonomics, evaluation, serverless state, and orchestration release: adds `LLM.cassette` and thread-safe token/cost ledgers, multi-trial `Harness` baselines and comparisons, `MEMORY` belief upserts, prefix/stamp queries, slim snapshots, and branch merges, `DECIDE` explicit abstention and provenance, `THOUGHT(output_schema=, reasoning=)` and `.run()`, decoupled `run_plan` and `map_thought` combinators, bounded `PlanActAgent` replanning, and structured `ACTION` / `DELEGATE` outcome envelopes.
@@ -295,7 +311,8 @@ grown from MEMORY itself, with zero new concepts.
 ---
 
 <!-- Release links -->
-[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jrolf/thoughtflow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jrolf/thoughtflow/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/jrolf/thoughtflow/compare/v0.2.4...v0.2.5

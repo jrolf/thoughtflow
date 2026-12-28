@@ -47,7 +47,7 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 | `top_p` | float | Nucleus sampling |
 | `frequency_penalty` | float | Repetition penalty (OpenAI-compat) |
 | `presence_penalty` | float | Presence penalty (OpenAI-compat) |
-| `reasoning_effort` | str | gpt-oss / GLM reasoning depth |
+| `reasoning_effort` | str | gpt-oss / GLM reasoning depth; sent as `think` by `call()` on Ollama |
 | `reasoning_format` | str | Groq Qwen think visibility (`hidden` recommended) |
 | `prompt_cache_key` | str | OpenAI-compatible cache namespace |
 
@@ -65,7 +65,7 @@ Anthropic: transforms to `cache_control: {type: ephemeral}`. OpenAI-compatible: 
 | Attribute | Description |
 |-----------|-------------|
 | `last_params` | Full merged default + per-call params |
-| `last_error` | str or None — API/transport failure |
+| `last_error` | str or None — API/transport failure, including failed streams |
 | `last_usage` | Normalized usage dict or None |
 | `usage` | Thread-safe cumulative usage ledger (`calls`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `cached_tokens`, `reasoning_tokens`, `cost`, `by_model`); reset via `reset_usage()` |
 | `last_finish_reason` | Canonical stop reason (`stop`, `length`, `tool_calls`, etc.) or None |
@@ -141,7 +141,7 @@ for event in llm.chat(messages, tools=tools, stream=True, cancel=cancel):
         message = event["message"]   # finish_reason is "aborted" if cancel was set
 ```
 
-A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai` (any `base_url`), `openrouter`, `groq`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
+A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai` (any `base_url`), `openrouter`, `groq`, `ollama`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
 
 ## Relationship to Other Primitives
 

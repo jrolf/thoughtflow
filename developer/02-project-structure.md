@@ -161,11 +161,11 @@ examples/
 | File | Purpose |
 |------|---------|
 | `pyproject.toml` | Project metadata, dependencies, tool config |
-| `ruff.toml` | Linter/formatter configuration |
+| `Makefile` | Shortcuts for install, lint, test, and docs |
 | `mkdocs.yml` | Documentation site configuration |
 | `.pre-commit-config.yaml` | Pre-commit hook configuration |
 | `.gitignore` | Files to ignore in Git |
-| `.editorconfig` | Editor formatting rules |
+| `AGENTS.md` | Pointers and core rules for coding agents |
 
 ---
 

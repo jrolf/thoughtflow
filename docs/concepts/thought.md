@@ -38,7 +38,7 @@ Template rendering and history inclusion are separate opt-in controls on THOUGHT
 | `visibility='public'` | yes | Write the final assistant reply to `MEMORY` (`'internal'` and `'silent'` store `{name}_result` without writing to the chat transcript) |
 | `record_prompt=False` | yes | When `True`, save the rendered prompt string to `{name}_prompt` |
 | `output_schema=None` | yes | Optional JSON Schema dict forwarded natively to `LLM.call(output_schema=...)`, degrading automatically to prompt-guided JSON + `THOUGHT` parse-and-repair when a model endpoint rejects `response_format` |
-| `reasoning=None` | yes | Optional per-thought reasoning configuration (e.g. `{"effort": "low"}` or `reasoning_effort="low"`), normalized onto `openrouter`, `openai`, and `groq` wire shapes |
+| `reasoning=None` | yes | Optional per-thought reasoning configuration (e.g. `{"effort": "low"}` or `reasoning_effort="low"`), normalized onto `openrouter`, `openai`, `groq`, and `ollama` wire shapes |
 
 Historical message content is never template-substituted. Both user and system prompt strings share a single atomic render decision (`system_prompt` and `prompt` both succeed before `last_prompt` or `last_msgs` updates), and doubled-brace escapes (`{{` / `}}`), field lookups (`{user[name]}`), and format specs (`{score:.2f}`) behave uniformly across `format` and `substitute` modes. Built-in template variables are discoverable via `THOUGHT.BUILTIN_TEMPLATE_VARS` (`('last_user_msg', 'last_asst_msg', 'messages')`), where `{messages}` renders clean `'role: content'` transcript lines rather than raw event dicts.
 

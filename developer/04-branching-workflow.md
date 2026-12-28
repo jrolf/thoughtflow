@@ -7,7 +7,7 @@ This guide explains how to create and manage branches for your contributions.
 ## Overview
 
 ```
-main (upstream) ──●──●──●──●──●──●──●──●──
+develop (upstream) ──●──●──●──●──●──●──●──●──
                           ↑
                           │ merge
                           │
@@ -15,34 +15,36 @@ feature/my-feature ───────●──●──●
                           ↑
                           │ branch from
                           │
-main (your fork) ─────────●──●──●──●
+develop (your fork) ─────────●──●──●──●
 ```
 
 ---
 
 ## Step 1: Sync Your Fork
 
+`develop` is the integration branch: branch from it and open pull requests against it. `main` holds releases only. If your fork has no local `develop` yet, create one once with `git fetch upstream && git switch -c develop upstream/develop`.
+
 Before starting new work, always sync with upstream:
 
 ```bash
-# Switch to main
-git checkout main
+# Switch to develop
+git checkout develop
 
 # Fetch upstream changes
 git fetch upstream
 
-# Merge upstream into your main
-git merge upstream/main
+# Merge upstream into your develop
+git merge upstream/develop
 
 # Push to your fork
-git push origin main
+git push origin develop
 ```
 
 ---
 
 ## Step 2: Create a Feature Branch
 
-**Always create a new branch for your work.** Never commit directly to `main`.
+**Always create a new branch for your work.** Never commit directly to `develop` or `main`.
 
 ### Branch Naming Convention
 
@@ -81,7 +83,7 @@ git checkout -b feature/my-new-feature
 # Verify you're on the new branch
 git branch
 # * feature/my-new-feature
-#   main
+#   develop
 ```
 
 ---
@@ -131,14 +133,14 @@ git push
 
 ## Step 6: Keep Your Branch Updated
 
-If `main` has been updated while you're working:
+If `develop` has been updated while you're working:
 
 ```bash
 # Fetch latest from upstream
 git fetch upstream
 
-# Rebase your branch onto upstream/main
-git rebase upstream/main
+# Rebase your branch onto upstream/develop
+git rebase upstream/develop
 
 # If there are conflicts, resolve them, then:
 git rebase --continue
@@ -149,7 +151,7 @@ git push --force-with-lease
 
 ### Why Rebase Instead of Merge?
 
-Rebasing creates a cleaner history by putting your commits on top of the latest `main`, rather than creating merge commits.
+Rebasing creates a cleaner history by putting your commits on top of the latest `develop`, rather than creating merge commits.
 
 ---
 
@@ -172,11 +174,11 @@ git branch -v
 
 ```bash
 # Switch to an existing branch
-git checkout main
+git checkout develop
 git checkout feature/my-new-feature
 
 # Or use the newer syntax
-git switch main
+git switch develop
 git switch feature/my-new-feature
 ```
 
@@ -211,13 +213,13 @@ You can have multiple branches at once:
 
 ```bash
 # Start feature A
-git checkout main
+git checkout develop
 git checkout -b feature/feature-a
 # ... work on A ...
 git commit -m "feat: add feature A"
 
 # Pause A, start feature B
-git checkout main
+git checkout develop
 git checkout -b feature/feature-b
 # ... work on B ...
 git commit -m "feat: add feature B"
@@ -275,12 +277,12 @@ git stash clear
 ### Committed to Wrong Branch
 
 ```bash
-# You accidentally committed to main instead of a feature branch
+# You accidentally committed to develop instead of a feature branch
 
 # Create the feature branch at current commit
 git branch feature/my-feature
 
-# Reset main to before your commit
+# Reset develop to before your commit
 git reset --hard HEAD~1
 
 # Switch to feature branch
@@ -290,7 +292,7 @@ git checkout feature/my-feature
 ### Started Work Without Creating Branch
 
 ```bash
-# You have uncommitted changes on main
+# You have uncommitted changes on develop
 
 # Create and switch to new branch (keeps changes)
 git checkout -b feature/my-feature
@@ -304,11 +306,9 @@ git commit -m "feat: my changes"
 
 ## Branch Protection
 
-The `main` branch is protected:
-- Direct pushes are not allowed
-- All changes must go through pull requests
+`main` is protected and requires a review, because merging to it publishes a release. Treat `develop` the same way:
+- All changes go through pull requests
 - CI must pass before merging
-- At least one review is required
 
 ---
 
@@ -316,10 +316,10 @@ The `main` branch is protected:
 
 ```bash
 # 1. Sync fork
-git checkout main
+git checkout develop
 git fetch upstream
-git merge upstream/main
-git push origin main
+git merge upstream/develop
+git push origin develop
 
 # 2. Create branch
 git checkout -b feature/my-feature
@@ -334,7 +334,7 @@ git push -u origin feature/my-feature
 # 5. Create PR on GitHub
 
 # 6. After merge, clean up
-git checkout main
+git checkout develop
 git branch -d feature/my-feature
 ```
 

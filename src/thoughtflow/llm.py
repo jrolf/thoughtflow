@@ -34,6 +34,7 @@ from thoughtflow.llm_params import (
     split_call_params,
     normalize_usage,
     normalize_reasoning_params,
+    ollama_native_think,
     build_gemini_generation_config,
     pick_anthropic_wire_params,
 )
@@ -540,13 +541,107 @@ class LLM:
             mapped.append(m_copy)
         return mapped
 
+    def _pair_tool_messages(self, msg_list):
+        """
+        Rewrite text-protocol ``action`` / ``result`` pairs as native tool turns.
+
+        The text agent loop records a tool request as an ``action`` message and
+        its output as a ``result`` message. Where both roles map to ``tool``,
+        sending them as they are gives the provider tool output that no
+        assistant message asked for, which some model templates discard. Each
+        adjacent, well-formed pair therefore becomes an assistant ``tool_calls``
+        message followed by the ``tool`` message answering it.
+
+        This only shapes the outgoing request: MEMORY keeps its roles, and
+        record/replay keys are computed from the unpaired messages. Anything
+        that is not a matching pair is left for ``_map_roles`` to handle.
+
+        Args:
+            msg_list (list): Normalised message dicts.
+
+        Returns:
+            list[dict]: A new list, or ``msg_list`` itself when this service
+                does not send ``action`` messages as ``tool``.
+
+        Example:
+            >>> llm = LLM("openai:gpt-4o", key="k")
+            >>> paired = llm._pair_tool_messages([
+            ...     {"role": "action", "content": '{"tool_call": {"name": "f", "arguments": {}}}'},
+            ...     {"role": "result", "content": '{"name": "f", "result": "22"}'},
+            ... ])
+            >>> [m["role"] for m in paired]
+            ['assistant', 'tool']
+        """
+        if PROVIDER_ROLE_MAP.get(self.service, {}).get("action") != "tool":
+            return msg_list
+
+        paired = []
+        index = 0
+        while index < len(msg_list):
+            action = msg_list[index]
+            result = msg_list[index + 1] if index + 1 < len(msg_list) else None
+            turn = self._tool_turn(action, result, "call_{}".format(index))
+            if turn is None:
+                paired.append(action)
+                index += 1
+            else:
+                paired.extend(turn)
+                index += 2
+        return paired
+
+    def _tool_turn(self, action, result, call_id):
+        """
+        Build the two provider messages for one ``action`` / ``result`` pair.
+
+        Args:
+            action (dict): Candidate ``action`` message.
+            result (dict): The message that follows it, or None.
+            call_id (str): Id linking the call to its answer. It comes from the
+                message position, so identical histories give identical requests.
+
+        Returns:
+            list[dict]: ``[assistant_message, tool_message]``, or None when the
+                two messages are not a matching text-protocol pair.
+        """
+        if result is None or action["role"] != "action" or result["role"] != "result":
+            return None
+        try:
+            request = json.loads(action["content"])["tool_call"]
+            answer = json.loads(result["content"])
+            name = request["name"]
+            arguments = request["arguments"]
+            output = answer["result"]
+            matched = answer["name"] == name
+        except (KeyError, TypeError, ValueError):
+            # Hand-written or foreign content; leave it exactly as it was
+            return None
+        if not matched:
+            return None
+        if not isinstance(output, str):
+            output = json.dumps(output)
+
+        # Ollama's native /api/chat takes object arguments and names the tool;
+        # OpenAI-style APIs take a JSON string and link the answer by id.
+        if self.service == "ollama":
+            call = {"function": {"name": name, "arguments": arguments}}
+            reply = {"role": "tool", "content": output, "tool_name": name}
+        else:
+            function = {"name": name, "arguments": json.dumps(arguments)}
+            call = {"id": call_id, "type": "function", "function": function}
+            reply = {"role": "tool", "content": output, "tool_call_id": call_id}
+
+        # dict(...) keeps flags such as ``cache`` from the original messages
+        assistant = dict(action, role="assistant", content="", tool_calls=[call])
+        return [assistant, reply]
+
     def _prepare_messages(self, msg_list):
         """
-        Normalise structure then translate roles for the current provider.
+        Normalise structure, pair tool turns, then translate roles.
 
-        Convenience pipeline: _normalize_messages() (structural) followed
-        by _map_roles() (provider-aware).  All _call_* methods should use
-        this instead of calling _normalize_messages() directly.
+        Convenience pipeline: _normalize_messages() (structural), then
+        _pair_tool_messages() and _map_roles() (both provider-aware).  All
+        _call_* methods should use this instead of calling
+        _normalize_messages() directly.
 
         Args:
             msg_list: Raw messages (strings, dicts, or a mix).
@@ -555,7 +650,8 @@ class LLM:
             list[dict]: Provider-ready message dicts.
         """
         normalized = self._normalize_messages(msg_list)
-        return self._map_roles(normalized)
+        paired = self._pair_tool_messages(normalized)
+        return self._map_roles(paired)
 
     def _prepare_messages_for_provider(self, msg_list):
         """
@@ -769,7 +865,8 @@ class LLM:
         """
         if self.service not in CHAT_SERVICES:
             raise ValueError(
-                "LLM.chat supports the openai, openrouter and groq services, not '{}'.".format(self.service)
+                "LLM.chat supports the openai, openrouter, groq and ollama services, "
+                "not '{}'.".format(self.service)
             )
         merged = merge_call_params(self.default_params, params or {})
         self.last_params = dict(merged)
@@ -1139,13 +1236,16 @@ class LLM:
         """
         output_schema = params.pop('_output_schema', None)
         params.pop('_allow_reasoning_fallback', None)
-        base_url = params.get("ollama_url", "http://localhost:11434")
+        ollama_native_think(params)
+        # split_call_params moves ollama_url out of params and into transport
+        transport = transport or {}
+        base_url = transport.get("ollama_url") or "http://localhost:11434"
         url = base_url.rstrip('/') + "/api/chat"
         payload = {
             "model": self.model,
             "messages": self._prepare_messages_for_provider(msg_list),
             "stream": False,
-            **{k: v for k, v in params.items() if k not in ("ollama_url", "model")}
+            **{k: v for k, v in params.items() if k != "model"}
         }
         # Ollama supports structured output via the 'format' key
         if output_schema:
@@ -1203,6 +1303,9 @@ class LLM:
         and Gemini use different streaming protocols that may be added later;
         for now they fall back to a single-yield non-streaming call.
 
+        Failed requests and error chunks do not raise. The stream ends and
+        ``last_error`` holds the reason, matching non-streaming ``call``.
+
         Args:
             msg_list (list): Messages to send.
             wire_params (dict): Model params for the wire (transport already split).
@@ -1249,7 +1352,8 @@ class LLM:
                 "X-Title": transport.get("title", "ThoughtFlow"),
             }
         elif self.service == 'ollama':
-            base_url = params.get("ollama_url", "http://localhost:11434")
+            ollama_native_think(params)
+            base_url = transport.get("ollama_url") or "http://localhost:11434"
             url = base_url.rstrip('/') + "/api/chat"
             headers = {"Content-Type": "application/json"}
         else:
@@ -1261,7 +1365,7 @@ class LLM:
                 "model": self.model,
                 "messages": self._prepare_messages_for_provider(msg_list),
                 "stream": True,
-                **{k: v for k, v in params.items() if k not in ("ollama_url", "model")}
+                **{k: v for k, v in params.items() if k != "model"}
             }
         else:
             messages = self._prepare_messages_for_provider(msg_list)
@@ -1287,12 +1391,22 @@ class LLM:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers)
 
+        # Clear any error left by an earlier call so callers such as THOUGHT
+        # never blame this stream for a previous failure.
+        self.last_error = None
+
         try:
             open_kwargs = {}
             if self.request_timeout is not None:
                 open_kwargs["timeout"] = self.request_timeout
             response = urllib.request.urlopen(req, **open_kwargs)
-        except Exception:
+        except urllib.error.HTTPError as e:
+            # The body holds the provider's reason; str(e) is only the status line
+            error_msg = e.read().decode("utf-8", errors="replace")
+            self.last_error = (error_msg or "HTTP {}".format(e.code))[:500]
+            return
+        except Exception as e:
+            self.last_error = str(e)[:500]
             return
 
         # Parse the SSE / NDJSON stream
@@ -1306,6 +1420,10 @@ class LLM:
                         chunk = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    # A 200 response can still fail partway through the stream
+                    if chunk.get("error"):
+                        self.last_error = str(chunk["error"])[:500]
+                        break
                     content = chunk.get("message", {}).get("content", "")
                     if content:
                         yield content
@@ -1327,6 +1445,9 @@ class LLM:
                         chunk = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    if chunk.get("error"):
+                        self.last_error = str(chunk["error"])[:500]
+                        break
                     choice0 = chunk.get("choices", [{}])[0] if chunk.get("choices") else {}
                     if choice0.get("finish_reason"):
                         self.last_finish_reason = self._normalize_finish_reason(

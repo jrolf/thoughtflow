@@ -11,20 +11,8 @@ This guide walks you through creating and submitting a pull request.
 Run these commands and ensure all pass:
 
 ```bash
-# Format code
-ruff format src/ tests/
-
-# Check lint
-ruff check src/ tests/
-
-# Type check
-mypy src/
-
-# Run tests
-pytest tests/unit/ -v
-
-# Or run everything with pre-commit
-pre-commit run --all-files
+# Lint and test
+make check
 ```
 
 ### Ensure Branch is Up to Date
@@ -33,8 +21,8 @@ pre-commit run --all-files
 # Fetch latest upstream
 git fetch upstream
 
-# Rebase on latest main
-git rebase upstream/main
+# Rebase on latest develop
+git rebase upstream/develop
 
 # Resolve any conflicts if needed
 
@@ -67,7 +55,7 @@ Or go to **Pull requests** → **New pull request**
 ### Step 4: Select Branches
 
 - **base repository**: `jrolf/thoughtflow`
-- **base**: `main`
+- **base**: `develop`
 - **head repository**: `YOUR_USERNAME/thoughtflow`
 - **compare**: `feature/my-feature`
 
@@ -77,46 +65,24 @@ Or go to **Pull requests** → **New pull request**
 
 ### Use the Template
 
-The PR template will appear automatically:
+The [PR template](../.github/pull_request_template.md) appears automatically:
 
 ```markdown
-## Description
+## What and why
 
-<!-- Describe your changes in detail -->
+<!-- What changes, and the problem it solves. Link any issue, e.g. "Refs #123". -->
 
-## Related Issue
+## How you tested it
 
-<!-- Link to the issue this PR addresses -->
-Fixes #
-
-## Type of Change
-
-- [ ] 🐛 Bug fix
-- [ ] ✨ New feature
-- [ ] 💥 Breaking change
-- [ ] 📝 Documentation update
-- [ ] 🧹 Refactoring
-- [ ] 🧪 Test update
+<!-- Commands run, models or providers tried. -->
 
 ## Checklist
 
-### Code Quality
-- [ ] My code follows the project's style guidelines
-- [ ] I have run `ruff format` and `ruff check`
-- [ ] I have run `mypy` and fixed any type errors
-
-### Testing
-- [ ] I have added tests that prove my fix/feature works
-- [ ] All existing tests pass locally
-
-### Documentation
-- [ ] I have updated the documentation accordingly
-- [ ] I have updated the CHANGELOG.md (if applicable)
-
-### ThoughtFlow Principles
-- [ ] My changes maintain a small API surface
-- [ ] My changes keep state explicit
-- [ ] My changes support deterministic testing
+- [ ] This PR targets `develop`
+- [ ] `make check` passes (lint and unit tests)
+- [ ] Docs and `primitives/*.md` are updated, if behavior changed
+- [ ] `CHANGELOG.md` has an entry under `[Unreleased]`, for features and fixes
+- [ ] No new runtime dependencies
 ```
 
 ### Good PR Title
@@ -173,8 +139,7 @@ following the same pattern as the other providers:
 
 GitHub Actions automatically runs:
 1. Linting (Ruff)
-2. Type checking (mypy)
-3. Tests (pytest) across Python 3.9-3.12
+2. Tests (pytest) across Python 3.9-3.13
 
 Wait for all checks to pass (green checkmarks).
 
@@ -270,14 +235,14 @@ Convert to ready when done:
 
 ## Keeping PR Updated
 
-If main changes while your PR is open:
+If develop changes while your PR is open:
 
 ```bash
 # Fetch latest
 git fetch upstream
 
 # Rebase
-git rebase upstream/main
+git rebase upstream/develop
 
 # Resolve conflicts if any
 # Edit files, then:
@@ -302,13 +267,13 @@ If GitHub shows "This branch has conflicts":
 ### Clean Up
 
 ```bash
-# Switch to main
-git checkout main
+# Switch to develop
+git checkout develop
 
-# Update your main
+# Update your develop
 git fetch upstream
-git merge upstream/main
-git push origin main
+git merge upstream/develop
+git push origin develop
 
 # Delete your feature branch locally
 git branch -d feature/my-feature
@@ -367,13 +332,13 @@ git push
 
 ```bash
 git fetch upstream
-git rebase upstream/main
+git rebase upstream/develop
 git push --force-with-lease
 ```
 
 ### CI Keeps Failing
 
-1. Run checks locally: `pre-commit run --all-files`
+1. Run checks locally: `make check`
 2. Check specific failures in CI logs
 3. Ask for help in the PR comments
 

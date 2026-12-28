@@ -140,7 +140,7 @@ After retry exhaustion, `{name}_result` is `None` and THOUGHT returns MEMORY wit
 | pre_hook, post_hook | Callables for custom processing |
 | on_token | Callable receiving each streamed text chunk: fn(chunk) |
 | output_schema | Optional JSON Schema dict passed natively to `LLM.call(output_schema=...)`, automatically degrading to prompt-guided JSON + repair retries when an endpoint rejects `response_format` |
-| reasoning | Optional per-thought reasoning dict (e.g. `{'effort': 'low'}`) or `reasoning_effort='low'`, normalized across `openrouter`, `openai`, and `groq` |
+| reasoning | Optional per-thought reasoning dict (e.g. `{'effort': 'low'}`) or `reasoning_effort='low'`, normalized across `openrouter`, `openai`, `groq`, and `ollama` |
 | channel | Channel for message tracking |
 | add_reflection | Whether to add reflection on success (default: False) |
 

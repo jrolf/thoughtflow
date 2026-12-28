@@ -58,7 +58,7 @@ The final response is added to memory as an `assistant` message and also stored 
 
 `AGENT` supports two execution protocols (`protocol="auto"` by default):
 
-### 1. Native Write-Ahead Protocol (`openai`, `openrouter`, `groq`, or custom `.chat()` LLMs)
+### 1. Native Write-Ahead Protocol (`openai`, `openrouter`, `groq`, `ollama`, or custom `.chat()` LLMs)
 
 When the `LLM` supports `chat()`, `AGENT` (and the functional `tool_loop(memory, llm, tools, ...)` helper) runs a durable, governed write-ahead loop:
 
@@ -69,7 +69,7 @@ When the `LLM` supports `chat()`, `AGENT` (and the functional `tool_loop(memory,
 5. **Suspend & resume** — if a call requires approval, `AGENT` calls `memory.suspend(...)` and returns with `{name}_status == "suspended"`. Rehydrate the `MEMORY` later and call `agent(memory, decision={"approve": True})` to resume directly from the unanswered `tool_calls` without re-running completed tools.
 6. **Outcome recording** — stores `{name}_status` (`"final"`, `"suspended"`, `"max_iterations"`, `"budget_exhausted"`, `"vetoed"`, or `"error"`) and `{name}_outcome` (`ok`, `model_calls`, `tool_calls`, token counts, `vetoed`).
 
-### 2. Text-JSON Fallback Protocol (`anthropic`, `gemini`, `ollama`, or `call()`-only mocks)
+### 2. Text-JSON Fallback Protocol (`anthropic`, `gemini`, or `call()`-only mocks)
 
 When the `LLM` does not support `LLM.chat()`, `AGENT` automatically runs the text-JSON loop: calling `llm.call()`, parsing JSON tool-call blocks, and recording interactions under `action` and `result` roles (translated at the provider boundary via `PROVIDER_ROLE_MAP`).
 

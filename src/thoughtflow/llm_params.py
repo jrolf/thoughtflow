@@ -176,8 +176,9 @@ def normalize_reasoning_params(wire_params, service):
     ``reasoning_effort="low"`` and translates to the target service:
       - ``openrouter``: ``wire_params["reasoning"] = {"effort": ...}`` (preserving
         extra OpenRouter reasoning keys such as ``max_tokens`` or ``exclude``).
-      - ``openai`` / ``groq``: ``wire_params["reasoning_effort"] = "<level>"``.
-      - Other services (``anthropic``, ``gemini``, ``ollama``): stripped cleanly
+      - ``openai`` / ``groq`` / ``ollama``: ``wire_params["reasoning_effort"] = "<level>"``.
+        Ollama's native ``/api/chat`` needs one more step, ``ollama_native_think``.
+      - Other services (``anthropic``, ``gemini``): stripped cleanly
         so unsupported keys never cause HTTP 400 errors.
 
     Args:
@@ -211,9 +212,27 @@ def normalize_reasoning_params(wire_params, service):
                 wire_params["reasoning"] = cfg
         elif effort is not None:
             wire_params["reasoning"] = {"effort": str(effort)}
-    elif service in ("openai", "groq"):
+    elif service in ("openai", "groq", "ollama"):
         if effort is not None:
             wire_params["reasoning_effort"] = str(effort)
 
+    return wire_params
+
+
+def ollama_native_think(wire_params):
+    """
+    Translate ``reasoning_effort`` for Ollama's native ``/api/chat`` in place.
+
+    ``/api/chat`` ignores ``reasoning_effort`` and only reads ``think``.
+
+    Args:
+        wire_params (dict): Mutable wire param dict.
+
+    Returns:
+        dict: ``wire_params`` mutated in place.
+    """
+    effort = wire_params.pop("reasoning_effort", None)
+    if effort is not None:
+        wire_params.setdefault("think", False if effort == "none" else effort)
     return wire_params
 
