@@ -31,13 +31,12 @@ _LENGTH_RETRY_NOTICE = (
     "for large output or give a short answer; do not paste an entire file as text."
 )
 _TRUNCATED_TOOL_ERROR = (
-    "Error: the reply hit the output limit, so these arguments may be incomplete. "
-    "Call the tool again."
+    "Error: invalid arguments because the reply hit the output limit, so these "
+    "arguments may be incomplete. Call the tool again."
 )
 _FILTERED_TOOL_ERROR = (
     "Error: the reply was blocked by a content filter, so this tool call was not run."
 )
-_CUT_OFF_REASONS = ("length", "max_tokens")
 
 
 class AGENT:
@@ -99,7 +98,7 @@ class AGENT:
         budget=None,
         checkpoint=None,
         protocol="auto",
-        max_length_retries=None,
+        max_length_retries=2,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -130,17 +129,12 @@ class AGENT:
                 (JSON tool calls parsed from ``llm.call`` text), or ``"auto"``
                 (native when the llm has ``chat``, otherwise text). Governance
                 options need the native protocol.
-            max_length_retries (int, optional): Turns on finish-reason handling
-                in the native loop. With the default ``None`` the loop does not
-                act on ``finish_reason``. Any integer, 0 included, stops on a
-                content filter and treats a reply cut off at the output limit
-                as incomplete: its tool calls are not run, and the model is
-                asked again up to this many times. The reason is recorded in
-                ``{name}_outcome["finish_reason"]`` either way.
+            max_length_retries (int): Number of continuation attempts after an
+                output-limit response. Defaults to 2.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
-        if max_length_retries is not None and (
+        if (
             not isinstance(max_length_retries, int)
             or isinstance(max_length_retries, bool)
             or max_length_retries < 0
@@ -517,37 +511,30 @@ class AGENT:
             content = message.get("content") or ""
             finish_reason = message.get("finish_reason")
             if isinstance(finish_reason, str):
-                finish_reason = finish_reason.lower()
+                state["finish_reason"] = finish_reason.lower()
             else:
-                finish_reason = None
-            state["finish_reason"] = finish_reason
-
-            # Acting on the reason is opt-in; without max_length_retries the
-            # reply is handled by what it contains, whatever stopped it
-            handles_finish = self.max_length_retries is not None
-
-            if handles_finish and finish_reason == "content_filter":
-                self._store_unrun_calls(
-                    memory, content, calls, _FILTERED_TOOL_ERROR, self._provider_state_of(message))
-                if content:
-                    memory.set_var(
-                        "{}_result".format(self.name), content,
-                        desc="Partial response from agent: {}".format(self.name),
-                    )
+                state["finish_reason"] = finish_reason
+            if finish_reason == "content_filter":
+                memory.add_msg("assistant", content, **self._provider_state_of(message))
                 status = "content_filter"
                 break
-
-            if handles_finish and finish_reason in _CUT_OFF_REASONS:
-                self._store_unrun_calls(
-                    memory, content, calls, _TRUNCATED_TOOL_ERROR, self._provider_state_of(message))
-                state["length_hits"] += 1
-                if not calls:
-                    memory.set_var(
-                        "{}_result".format(self.name), content,
-                        desc="Partial response from agent: {}".format(self.name),
+            if finish_reason == "length":
+                if calls:
+                    stamp = event_stamp()[:8]
+                    for idx, call in enumerate(calls):
+                        if not call.get("id"):
+                            call["id"] = "call_{}_{}".format(stamp, idx)
+                    memory.add_msg(
+                        "assistant", content, tool_calls=calls,
+                        **self._provider_state_of(message)
                     )
-                retries_left = state["length_hits"] <= self.max_length_retries
-                if not retries_left:
+                    self._run_checkpoint(memory)
+                    self._answer_remaining(memory, calls, _TRUNCATED_TOOL_ERROR)
+                else:
+                    memory.add_msg("assistant", content)
+
+                state["length_hits"] += 1
+                if state["length_hits"] > self.max_length_retries:
                     status = "length"
                     break
                 memory.add_msg(
@@ -850,7 +837,7 @@ def tool_loop(
     decision=None,
     name="agent",
     max_iterations=10,
-    max_length_retries=None,
+    max_length_retries=2,
 ):
     """
     Run a governed, write-ahead tool loop in one call.
@@ -860,9 +847,8 @@ def tool_loop(
     rehydrated MEMORY to resume a run that suspended for approval.
 
     Args:
-        max_length_retries (int, optional): Extra attempts after a cut-off
-            reply. ``None`` (default) leaves finish reasons unhandled; see
-            ``AGENT``.
+        max_length_retries (int): Number of continuation attempts after an
+            output-limit response.
 
     Returns:
         MEMORY: The updated memory; read ``{name}_status`` and ``{name}_outcome``.
