@@ -401,32 +401,17 @@ def test_uppercase(self, input, expected):
 
 ## Running Tests in CI
 
-The CI pipeline runs these commands:
+The CI pipeline runs these commands on Python 3.9 through 3.13, plus a zero-dependency install check:
 
 ```bash
-# Lint
 ruff check src/ tests/
-
-# Format check
-ruff format --check src/ tests/
-
-# Type check
-mypy src/
-
-# Unit tests with coverage
-pytest tests/unit/ -v --cov=src/thoughtflow
+pytest tests/unit -q
 ```
 
 To replicate CI locally:
 
 ```bash
-# Run all checks
-ruff check src/ tests/
-ruff format --check src/ tests/
-mypy src/
-
-# Then run tests
-pytest tests/unit/ -v --cov=src/thoughtflow
+make check
 ```
 
 ---
@@ -501,5 +486,5 @@ def test_with_mock(mock_llm, memory):
 
 ## Next Steps
 
-- [07-linting-formatting.md](07-linting-formatting.md) - Fix code style issues
+- [07-linting-formatting.md](07-linting-formatting.md) - Lint rules
 - [12-writing-tests.md](12-writing-tests.md) - Write your own tests

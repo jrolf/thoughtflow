@@ -23,7 +23,7 @@ dependencies = []  # None!
 
 ```toml
 [project.optional-dependencies]
-dev = ["pytest>=7.0", "ruff>=0.1", "mypy>=1.0"]
+dev = ["pytest>=7.0", "pytest-cov>=4.0", "pytest-asyncio>=0.21", "ruff>=0.1", "mypy>=1.0", "prek>=0.3.8"]
 docs = ["mkdocs>=1.5", "mkdocs-material>=9.0"]
 ```
 
@@ -100,10 +100,10 @@ pip-compile pyproject.toml
 ## Testing Compatibility
 
 ```yaml
-# .github/workflows/ci.yml
+# .github/workflows/test.yml
 strategy:
   matrix:
-    python-version: ["3.9", "3.10", "3.11", "3.12"]
+    python-version: ["3.9", "3.10", "3.11", "3.12", "3.13"]
 ```
 
 ---

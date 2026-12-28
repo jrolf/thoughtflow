@@ -1,6 +1,6 @@
 # Type Checking
 
-This guide explains how to run mypy and fix type errors in ThoughtFlow.
+This guide explains how to optionally run mypy. It is not a requirement for contributions.
 
 ---
 

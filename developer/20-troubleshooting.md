@@ -47,13 +47,13 @@ pip install -e ".[dev]"
 
 ```bash
 # Update hooks
-pre-commit autoupdate
+prek autoupdate
 
 # Clear cache
-pre-commit clean
+prek clean
 
 # Run manually
-pre-commit run --all-files
+prek run --all-files
 ```
 
 ### Import Errors in IDE

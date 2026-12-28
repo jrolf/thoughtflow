@@ -102,9 +102,9 @@ pip install -e ".[dev]"
 # This installs:
 # - ThoughtFlow (editable, so changes take effect immediately)
 # - pytest, pytest-cov (testing)
-# - ruff (linting/formatting)
-# - mypy (type checking)
-# - pre-commit (git hooks)
+# - ruff (linting)
+# - mypy (optional type checking)
+# - prek (git hooks)
 ```
 
 ### Verify Installation
@@ -126,14 +126,14 @@ mypy --version
 Pre-commit hooks run automatically before each commit to catch issues early:
 
 ```bash
-# Install the hooks
-pre-commit install
+# Install the hooks (make install-dev does this for you)
+prek install
 
 # Verify installation
-pre-commit --version
+prek --version
 
 # (Optional) Run hooks on all files now
-pre-commit run --all-files
+prek run --all-files
 ```
 
 ---
@@ -205,14 +205,14 @@ Periodically sync with upstream:
 # Fetch upstream changes
 git fetch upstream
 
-# Switch to your main branch
-git checkout main
+# Switch to your develop branch
+git checkout develop
 
 # Merge upstream changes
-git merge upstream/main
+git merge upstream/develop
 
 # Push to your fork
-git push origin main
+git push origin develop
 ```
 
 ---

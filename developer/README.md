@@ -17,8 +17,8 @@ Welcome to the ThoughtFlow developer documentation! These guides provide step-by
 | [04-branching-workflow.md](04-branching-workflow.md) | Create and manage branches |
 | [05-making-commits.md](05-making-commits.md) | Write good commit messages |
 | [06-running-tests.md](06-running-tests.md) | Run tests locally |
-| [07-linting-formatting.md](07-linting-formatting.md) | Format code and fix lint errors |
-| [08-type-checking.md](08-type-checking.md) | Run mypy and fix type errors |
+| [07-linting-formatting.md](07-linting-formatting.md) | Lint rules and why we do not auto-format |
+| [08-type-checking.md](08-type-checking.md) | Optional type checking with mypy |
 
 ## Contributing
 
@@ -72,10 +72,6 @@ mkdocs serve
 ### Before Every PR
 
 ```bash
-# Run pre-commit hooks via prek
-prek run --all-files
-
-# Or run each check manually
-ruff check src/ tests/
-pytest tests/unit/ -v
+# Lint and test
+make check
 ```
