@@ -47,6 +47,7 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 | `llm_dialects.py` | `ChatDialect`, `OpenAIDialect`, `AnthropicDialect`, `GeminiDialect`, `OpenAIResponsesDialect` | The provider-specific half of `LLM.chat` (URL, headers, body, response parsing), including the native Anthropic, Gemini, and Responses protocols |
 | `llm_params.py` | Internal helpers | Unified parameter bucket pipeline (`LLM_RESERVED_KEYS`, `merge_call_params`, `split_call_params`, `normalize_usage`, `normalize_reasoning_params`) |
 | `llm_cache.py` | `cached_system`, `cached_message` | Provider-agnostic prompt-caching message markers and Anthropic `cache_control` wire adapter |
+| `testing.py` | `ScriptedLLM` (import from `thoughtflow.testing`) | A scripted `LLM` test double for errors, delays, cut-off replies, and tool calls |
 | `providers/` | `GroqLLM`, `CerebrasLLM`, `OpenRouterLLM` | Thin `LLM` subclasses encoding production provider defaults (see [`providers/README.md`](providers/README.md)) |
 | `embed.py` | `EMBED`, `ReplayEMBED`, `cosine_similarity`, `cosine_retrieve` | Multi-provider vector embeddings (single & batch), `kind='embed'` record/replay, and stdlib cosine retrieval helpers |
 | `dm.py` | `DM`, `ReplayDM`, `DecisionError` | Multi-provider structured System-One decision models (`choice`, `noul`, `score`, `box`), cross-vendor linear concentration & margin normalization, `DM.from_llm()` fallback, and `kind='decide'` record/replay |
