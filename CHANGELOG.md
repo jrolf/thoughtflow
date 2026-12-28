@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ChatError` carries `kind` and `retry_after` (issue #88).
 - An `LLM` instance is callable: `llm(msgs)` (issue #122).
 - `LLM.cassette(path, model_id=..., key=...)` works without a `live=` factory (issue #125).
+- Opt-in resilience on `LLM`: `retry`, `deadline_s`, `stall_s`, and `on_rejected_param="strip_once"`. Without them nothing changes (issue #93).
+- `LLM.chat(..., on_event=fn)` streams events to a callback and returns the final message (issue #94).
 - Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
 - `make check-legacy` runs the unit tests of released versions against the current source.
 
