@@ -55,7 +55,12 @@ from thoughtflow.llm_cache import (
     format_anthropic_system,
     mark_for_cache,
 )
-from thoughtflow.llm_dialects import OpenAIDialect
+from thoughtflow.llm_dialects import (
+    AnthropicDialect,
+    GeminiDialect,
+    OpenAIDialect,
+    OpenAIResponsesDialect,
+)
 from thoughtflow.llm_chat import (
     CHAT_SERVICES,
     ChatError,
@@ -299,7 +304,8 @@ class LLM:
                 a copy of each outgoing message that returns what to send).
 
                 ``dialect`` (a ``ChatDialect``) tells ``chat()`` how to talk to
-                a provider it does not know.
+                a provider it does not know. ``api="responses"`` sends an
+                ``openai`` client's ``chat()`` to the Responses API.
 
                 Transport options, kept out of the JSON body: ``base_url``
                 (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
@@ -376,6 +382,9 @@ class LLM:
         self.profile = check_profile(kwargs.pop('profile', None))
         self.redact = kwargs.pop('redact', None)
         self.dialect = kwargs.pop('dialect', None)
+        self.api = kwargs.pop('api', None)
+        if self.api is not None and (self.api != "responses" or self.service != "openai"):
+            raise ValueError("api must be None, or 'responses' on the openai service")
 
         # Catch a short list of misspellings. Validating every model parameter
         # would break whenever a provider adds a new one.
@@ -505,6 +514,12 @@ class LLM:
         """
         if self.dialect is not None:
             return self.dialect
+        if self.api == "responses":
+            return OpenAIResponsesDialect()
+        if self.service == "anthropic":
+            return AnthropicDialect()
+        if self.service == "gemini":
+            return GeminiDialect()
         if self.service in CHAT_SERVICES:
             return OpenAIDialect()
         raise ValueError(
@@ -1237,7 +1252,7 @@ class LLM:
         self.last_params = dict(merged)
         wire_params, transport = split_call_params(merged)
         apply_profile(wire_params, self.service, self.profile)
-        normalize_reasoning_params(wire_params, self.service)
+        dialect.prepare_wire(self, wire_params)
 
         key = request = None
         if self._record_memory is not None:
@@ -1250,8 +1265,12 @@ class LLM:
 
         def send():
             """Build the body from the current parameters and send it once."""
+            declared = tools
+            if tools and cache == "auto" and self.service == "anthropic":
+                # A breakpoint on the last tool covers the whole tool list
+                declared = list(tools[:-1]) + [dict(tools[-1], cache=True)]
             url, headers, payload = dialect.build_request(
-                self, messages, tools, dict(wire_params), transport, streaming)
+                self, messages, declared, dict(wire_params), transport, streaming)
             body = json.dumps(payload).encode("utf-8")
             watch = new_watch(self.deadline_s, deadline, self.stall_s if streaming else None)
             if streaming:
@@ -1361,17 +1380,19 @@ class LLM:
 
     def _chat_once(self, url, headers, body, cancel, watch=None, dialect=None):
         """One non-streaming chat request. Returns the message dict."""
+        dialect = dialect or OpenAIDialect()
         try:
             connection, response, finished = open_chat_request(
                 url, headers, body, self.request_timeout, cancel, watch)
         except ChatError as exc:
+            exc = dialect.explain_error(exc)
             self.last_error = str(exc)[:500]
             self.last_usage = None
             if exc.status == "aborted":
                 return build_message(self.service, self.model, "", "", [], "aborted", None)
             raise
         try:
-            message = (dialect or OpenAIDialect()).read_response(self, response)
+            message = dialect.read_response(self, response)
             # A socket shut by the watcher can look like a complete body
             if watch is not None and watch["reason"]:
                 raise expiry_error(watch)
@@ -1400,6 +1421,7 @@ class LLM:
             connection, response, finished = open_chat_request(
                 url, headers, body, self.request_timeout, cancel, watch)
         except ChatError as exc:
+            exc = dialect.explain_error(exc)
             self.last_error = str(exc)[:500]
             if exc.status == "aborted":
                 yield {"type": "done", "message": dialect.finish(self, state, True)}

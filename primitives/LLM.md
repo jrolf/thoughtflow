@@ -152,7 +152,7 @@ for event in llm.chat(messages, tools=tools, stream=True, cancel=cancel):
         message = event["message"]   # finish_reason is "aborted" if cancel was set
 ```
 
-A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai`, `openrouter`, and `groq` (any `base_url`), plus `ollama`. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
+A tool call whose arguments are not valid JSON keeps `arguments` as `{}`, preserves `raw_arguments`, and sets `arguments_error`; the caller decides what to do. Failures raise `ChatError` (`status`, `body`, `retryable`). Supported services: `openai`, `openrouter`, and `groq` (any `base_url`), `ollama`, and natively `anthropic` and `gemini`; `LLM("openai:...", api="responses")` uses the Responses API. `AGENT` stays on the text protocol for Anthropic and Gemini unless `protocol="native"` or a governance option is set. HTTP uses `http.client`, so environment proxy variables are not honored. See `src/thoughtflow/llm_chat.py` for the full contract.
 
 ### Chat dialects
 
@@ -175,6 +175,6 @@ LLM is consumed by THOUGHT, AGENT, and CHAT. EMBED mirrors the record/replay sea
 
 ## Considerations for Future Development
 
-- Streaming for Anthropic and Gemini native SSE
+- Native streaming for Anthropic and Gemini in `call()` (`chat()` has it)
 - Gemini context cache API (separate from message cache markers)
 - OpenAI Responses API (`OpenAIResponsesLLM`) — deferred

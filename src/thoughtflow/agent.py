@@ -19,6 +19,7 @@ import json
 import re
 
 from thoughtflow._util import event_stamp
+from thoughtflow.llm import LLM
 from thoughtflow.llm_chat import CHAT_SERVICES
 
 _FENCED_JSON_RE = re.compile(
@@ -183,6 +184,11 @@ class AGENT:
             # services support it; unknown custom objects with chat() are trusted.
             service = getattr(self.llm, "service", None)
             if service is None or service in CHAT_SERVICES:
+                return True
+            # These have chat() too, but auto keeps them on the text protocol
+            # as before, unless governance needs native calls
+            native = isinstance(self.llm, LLM) and service in ("anthropic", "gemini")
+            if native and self._governed():
                 return True
         if self._governed():
             raise ValueError(

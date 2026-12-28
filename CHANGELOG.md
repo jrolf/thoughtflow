@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in `redact=` on `LLM` and on `MEMORY.to_json`/`to_dict`, plus `drop_private_keys` (issue #127).
 - `ChatDialect` and `LLM(dialect=...)` let `chat()` speak another provider's protocol; a client can set `supports_chat` for `AGENT` (issue #91).
 - Messages and `MEMORY.add_msg` can carry `provider_state`, which `AGENT` keeps with tool calls; `add_msg` also takes `reasoning` (issue #92).
+- `LLM.chat()` works natively on `anthropic` and `gemini`, and on OpenAI's Responses API with `api="responses"`, including streaming, cancel, tools, and images. `AGENT(protocol="auto")` still uses the text protocol on Anthropic and Gemini; with governance options it now runs natively where it raised before (issue #90).
 - `estimate_tokens` and `TokenCalibrator` estimate tokens without a tokenizer (issue #99).
 - Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
 - `make check-legacy` runs the unit tests of released versions against the current source.

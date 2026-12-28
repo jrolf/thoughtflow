@@ -265,7 +265,7 @@ ledger.snapshot()["cost"]
 
 ## Structured Chat (`LLM.chat`)
 
-While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai`, `openrouter`, and `groq` with any `base_url`, plus `ollama`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
+While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin. It works on OpenAI-compatible services (`openai`, `openrouter`, and `groq` with any `base_url`, plus `ollama`) and natively on `anthropic` and `gemini`. It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
 
 ```python
 import threading
@@ -291,6 +291,26 @@ llm = LLM("openai:gpt-4o", key=..., on_usage=meter)
 ```
 
 When the API returns an error dict instead of choices, `last_error` is set — distinguish transport failure from an empty model response (also check `last_error` when choices look empty).
+
+---
+
+### Native providers
+
+`chat()` speaks each provider's own API where it has one. Messages and tools stay in the OpenAI shape; the translation happens inside.
+
+| Client | Endpoint |
+|--------|----------|
+| `LLM("anthropic:...")` | `POST /v1/messages` |
+| `LLM("gemini:...")` | `generateContent` |
+| `LLM("openai:...", api="responses")` | `POST /v1/responses` |
+
+`base_url` and `extra_headers` are honored by `chat()` (`call()` still ignores `base_url` on Anthropic and Gemini). `api="responses"` changes `chat()` only.
+
+Thinking is requested only when you set `reasoning_effort`: adaptive on Anthropic, a token budget on Gemini 2.x, and a level on newer Gemini models. If a model rejects that form, the error says which `profile={"thinking_format": ...}` to set. No second request is sent for you.
+
+Signed reasoning travels on the message as `provider_state`, so a tool loop keeps working after `MEMORY` is saved and loaded.
+
+`AGENT` with `protocol="auto"` still uses the text protocol on Anthropic and Gemini. Pass `protocol="native"` for native tool calls; governance options (`allow`, `policy`, `budget`, `checkpoint`) switch to native by themselves. `call()`, `THOUGHT`, and `DECIDE` are unchanged.
 
 ---
 
@@ -328,7 +348,7 @@ for chunk in llm.call(messages, stream=True):
     print(chunk, end="", flush=True)
 ```
 
-OpenAI, Groq, OpenRouter, and Ollama stream natively. Anthropic and Gemini currently fall back to a single-yield non-streaming call, so the same code works everywhere.
+OpenAI, Groq, OpenRouter, and Ollama stream natively. Anthropic and Gemini currently fall back to a single-yield non-streaming call in `call()`, so the same code works everywhere; `chat(stream=True)` streams them natively.
 
 A failed stream ends without raising, so check `llm.last_error` after the loop to tell a failure from an empty reply.
 

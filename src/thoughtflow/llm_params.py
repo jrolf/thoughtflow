@@ -33,6 +33,7 @@ LLM_RESERVED_KEYS = frozenset({
     "profile",
     "redact",
     "dialect",
+    "api",
 })
 
 # Names that look like client options but are not LLM constructor arguments.

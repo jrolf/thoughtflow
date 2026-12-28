@@ -139,8 +139,8 @@ def mark_for_cache(messages, service, cache):
         cache (str or None): None or ``"auto"``.
 
     Returns:
-        list: ``messages`` itself, or a new list in which the system messages
-        and the newest message are copies marked ``cache=True``. Only services
+        list: ``messages`` itself, or a new list in which the last leading
+        system message and the newest message are copies marked ``cache=True``. Only services
         with explicit breakpoints (``anthropic``) are marked.
 
     Raises:
@@ -152,9 +152,16 @@ def mark_for_cache(messages, service, cache):
         raise ValueError("cache must be None or 'auto'")
     if service not in _CACHE_BLOCK_SERVICES:
         return messages
+    # Providers allow only a few breakpoints: the end of the leading system
+    # prompt, and the newest message
+    system_end = None
+    for position, message in enumerate(messages):
+        if message.get("role") != "system":
+            break
+        system_end = position
     marked = []
     for position, message in enumerate(messages):
-        if message.get("role") == "system" or position == len(messages) - 1:
+        if position in (system_end, len(messages) - 1):
             message = dict(message, cache=True)
         marked.append(message)
     return marked

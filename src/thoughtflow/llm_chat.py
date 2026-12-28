@@ -51,7 +51,8 @@ SCOPE
 -----
 Services that speak the OpenAI chat-completions dialect: ``openai`` (including
 any ``base_url`` such as a local MLX server), ``openrouter``, ``ollama`` and ``groq``.
-Anthropic and Gemini are not supported by ``chat`` yet. HTTP goes
+Anthropic, Gemini, and OpenAI's Responses API are translated to and from this
+shape by ``thoughtflow.llm_dialects``. HTTP goes
 through ``http.client`` (not ``urllib``) so a socket is in hand for abort; as a
 consequence environment proxy variables are not honored.
 
