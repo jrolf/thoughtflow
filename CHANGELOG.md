@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-- The native `AGENT` loop now honors `finish_reason`. Tool calls from a reply cut off at the output limit, or blocked by a content filter, are answered with an error and are not run. A cut-off text reply still stores its partial text in `{name}_result`, and the status is `length` rather than `final`. Extra continuation attempts happen only when `max_length_retries` is greater than 0; the default is 0, so existing runs do not spend extra model calls. The text protocol is unchanged (issue #103).
+### Added
+- `AGENT(max_length_retries=...)` and `tool_loop(max_length_retries=...)` turn on finish-reason handling in the native loop. With any integer, 0 included, tool calls from a reply cut off at the output limit, or blocked by a content filter, are answered with an error and are not run; a cut-off text reply keeps its partial text in `{name}_result` with status `length`; and the model is asked again up to that many times. Without it the loop behaves as in 0.3.3 (issue #103).
+- Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
+- `make check-legacy` runs the unit tests of released versions against the current source.
+
+### Changed
+- `LLM(timeout=..., api_key=..., max_retries=..., retries=...)` warn with `UserWarning` in place of raising `ValueError`, so code written before 0.3.3 runs again. `api_key` is discarded so it never reaches a request body (reverses a 0.3.3 change, issue #87).
+- Stdio MCP servers wait without a limit unless `timeout` is given, as before 0.3.3. HTTP keeps its 60 second default, and stderr is still drained (reverses a 0.3.3 change, issue #86).
 
 ## [0.3.3] - 2026-12-27
 

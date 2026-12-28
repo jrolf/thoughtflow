@@ -26,6 +26,10 @@ import urllib.error
 
 from thoughtflow.tool import TOOL
 
+# Marks "the caller did not pass timeout", which None cannot do: None is a
+# request to wait forever.
+_UNSET = object()
+
 
 class MCP:
     """
@@ -62,7 +66,7 @@ class MCP:
         ...     tools = mcp.list_tools()
     """
 
-    def __init__(self, server, env=None, headers=None, timeout=60, prefix=None):
+    def __init__(self, server, env=None, headers=None, timeout=_UNSET, prefix=None):
         """
         Initialize an MCP client and connect to the server.
 
@@ -75,9 +79,11 @@ class MCP:
             headers (dict, optional): Extra HTTP headers sent with every request
                 to an HTTP server (for example an Authorization header). Ignored
                 for stdio servers.
-            timeout (float, optional): Seconds to wait for each request on
-                both transports (default 60). Pass ``None`` to wait forever
-                on stdio. A stdio timeout terminates the subprocess.
+            timeout (float, optional): Seconds to wait for each request. When
+                not given, HTTP requests wait 60 seconds and stdio requests
+                wait without a limit. A value applies to both transports, and
+                ``None`` waits forever. A stdio timeout terminates the
+                subprocess.
             prefix (str, optional): Optional namespace prefix prepended to
                 discovered ``TOOL.name`` values (e.g. ``'metrics__'``) so tools
                 from multiple federated MCP servers do not collide, while still
@@ -89,7 +95,6 @@ class MCP:
         self._request_id = 0
         self._env = env
         self._headers = dict(headers or {})
-        self._timeout = timeout
         self._stdout_queue = None
         self._stderr_lines = collections.deque(maxlen=200)
 
@@ -98,10 +103,14 @@ class MCP:
             server.startswith("http://") or server.startswith("https://")
         ):
             self.transport = "http"
+            self._timeout = 60 if timeout is _UNSET else timeout
             self._base_url = server.rstrip("/")
             self._process = None
         else:
             self.transport = "stdio"
+            # Local tools may legitimately run for minutes, so there is no
+            # limit unless the caller asks for one
+            self._timeout = None if timeout is _UNSET else timeout
             self._base_url = None
             self._process = None
             self._connect_stdio()

@@ -23,7 +23,7 @@ MCP auto-detects transport from the server argument. URLs starting with `http://
 | server | Shell command string or argv `list[str]` (`shell=False`) for stdio transport, or HTTP(S) URL for a remote server. |
 | env | Optional dict of environment variables to merge when launching stdio subprocess. |
 | headers | Optional extra HTTP headers sent on HTTP transport requests. |
-| timeout | Seconds to wait per request on both transports (default 60). Pass `None` to wait forever on stdio. A stdio timeout terminates the subprocess. |
+| timeout | Seconds to wait per request. When not given, HTTP waits 60 seconds and stdio waits without a limit. A value applies to both, and `None` waits forever. A stdio timeout terminates the subprocess. |
 | stderr_tail | Recent stderr text from a stdio server (read-only). Empty for HTTP or when the server wrote nothing. |
 | prefix | Optional namespace prefix prepended to discovered `TOOL.name` values (e.g. `'metrics__'`) so multi-server tool names do not collide, while still calling the unprefixed name on the server. |
 

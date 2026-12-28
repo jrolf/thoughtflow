@@ -544,3 +544,13 @@ class TestMCPStdioTimeouts:
             MCP([sys.executable, str(script)], timeout=2)
         assert time.monotonic() - started < 2
 
+    def test_stdio_has_no_limit_unless_one_is_given(self, tmp_path):
+        script = write_fake_server(tmp_path, "flood.py", FLOOD_SERVER)
+        with MCP([sys.executable, str(script)]) as mcp:
+            assert mcp._timeout is None
+        with MCP([sys.executable, str(script)], timeout=5) as mcp:
+            assert mcp._timeout == 5
+
+    def test_http_keeps_its_sixty_second_default(self):
+        assert MCP("http://localhost:1/mcp")._timeout == 60
+        assert MCP("http://localhost:1/mcp", timeout=None)._timeout is None

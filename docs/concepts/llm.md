@@ -52,7 +52,7 @@ Switching providers is a one-line change. Everything built on top of the LLM —
 
 ## Parameters and Defaults
 
-Constructor kwargs become defaults applied to every call. Per-call `params` override them. The merged result is always available on `last_params`. You can also pass those defaults as `default_params={...}`; an explicit keyword wins when both name the same setting. `timeout`, `api_key`, `max_retries`, and `retries` raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option.
+Constructor kwargs become defaults applied to every call. Per-call `params` override them. The merged result is always available on `last_params`. You can also pass those defaults as `default_params={...}`; an explicit keyword wins when both name the same setting. `timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout` and `key`. LLM has no retry option. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
 
 ### Param buckets
 

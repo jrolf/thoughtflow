@@ -31,7 +31,7 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 | `default_params` | Dict of defaults merged first; explicit keywords win on conflict |
 | `**kwargs` | Default model + transport params (see buckets below) |
 
-`timeout`, `api_key`, `max_retries`, and `retries` raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option.
+`timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout` and `key`. LLM has no retry option. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
 
 ### Param buckets
 
