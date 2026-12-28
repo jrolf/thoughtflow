@@ -114,7 +114,7 @@ try:
 
     __version__ = _get_version("thoughtflow")
 except Exception:
-    __version__ = "0.3.2"
+    __version__ = "0.3.3"
 
 # Public API
 __all__ = [
