@@ -81,7 +81,7 @@ response = llm.call(messages, params={"temperature": 0.1})  # override one knob
 |--------|------|-------|
 | Sampling | `temperature`, `top_p`, `frequency_penalty`, `presence_penalty`, `seed` | May be ignored when reasoning mode is active on some models |
 | Budget | `max_tokens` | Mapped to `generationConfig` on Gemini |
-| Reasoning | `reasoning_effort`, `reasoning_format` | Pass-through on OpenAI-compatible hosts; use `GroqLLM` for Qwen |
+| Reasoning | `reasoning_effort`, `reasoning_format` | Pass-through on OpenAI-compatible hosts; use `GroqLLM` for Qwen. On `ollama`, `call()` sends `reasoning_effort` as `think` (`low`, `medium`, `high`, `max`, or `none` to disable); models that cannot think may reject it |
 | Cache namespace | `prompt_cache_key` | OpenAI-compatible optional wire param |
 
 OpenAI-compatible services (`openai`, `groq`, `openrouter`, `OpenAICompatibleLLM`, `CerebrasLLM`) pass unknown kwargs through to the API body — tier dicts keep working without ThoughtFlow enumerating every knob.
@@ -134,7 +134,7 @@ By default, `LLM.call()` never prints HTTP errors to stdout and never falls back
 
 ## Structured Chat (`LLM.chat`)
 
-While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai` with any `base_url`, `openrouter`, `groq`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
+While `llm.call()` returns `list[str]` for text thoughts, `llm.chat()` is its structured twin for OpenAI-compatible services (`openai` with any `base_url`, `openrouter`, `groq`, `ollama`). It returns the complete assistant message dict (`content`, separate `reasoning`, native `tool_calls` with parsed `arguments`, `finish_reason`, `usage`, `model`), streams typed delta events (`text_delta`, `reasoning_delta`, `tool_call_delta`, `done`), and supports immediate cross-thread socket abort via `cancel=threading.Event()`:
 
 ```python
 import threading
@@ -198,6 +198,8 @@ for chunk in llm.call(messages, stream=True):
 ```
 
 OpenAI, Groq, OpenRouter, and Ollama stream natively. Anthropic and Gemini currently fall back to a single-yield non-streaming call, so the same code works everywhere.
+
+A failed stream ends without raising, so check `llm.last_error` after the loop to tell a failure from an empty reply.
 
 ---
 

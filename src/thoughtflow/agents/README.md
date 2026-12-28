@@ -7,7 +7,7 @@
 
 ## Strategy & When to Choose Which Agent
 
-Base `AGENT` (in `src/thoughtflow/agent.py`, along with the `tool_loop` helper) implements ThoughtFlow's **governed, write-ahead native tool loop** over `LLM.chat()` for providers with native tool calling (`openai`, `openrouter`, `groq`), falling back automatically to JSON-in-text for `call()`-only models.
+Base `AGENT` (in `src/thoughtflow/agent.py`, along with the `tool_loop` helper) implements ThoughtFlow's **governed, write-ahead native tool loop** over `LLM.chat()` for providers with native tool calling (`openai`, `openrouter`, `groq`, `ollama`), falling back automatically to JSON-in-text for `call()`-only models.
 
 The three subclasses in `agents/` encode classic reasoning topologies on top of `AGENT` while preserving the `memory = agent(memory)` contract:
 

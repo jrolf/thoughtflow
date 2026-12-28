@@ -177,7 +177,8 @@ def normalize_reasoning_params(wire_params, service):
       - ``openrouter``: ``wire_params["reasoning"] = {"effort": ...}`` (preserving
         extra OpenRouter reasoning keys such as ``max_tokens`` or ``exclude``).
       - ``openai`` / ``groq`` / ``ollama``: ``wire_params["reasoning_effort"] = "<level>"``.
-      - Other services (``anthropic``, ``gemini``, ``ollama``): stripped cleanly
+        Ollama's native ``/api/chat`` needs one more step, ``ollama_native_think``.
+      - Other services (``anthropic``, ``gemini``): stripped cleanly
         so unsupported keys never cause HTTP 400 errors.
 
     Args:

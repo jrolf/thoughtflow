@@ -1142,13 +1142,15 @@ class LLM:
         output_schema = params.pop('_output_schema', None)
         params.pop('_allow_reasoning_fallback', None)
         ollama_native_think(params)
-        base_url = params.get("ollama_url", "http://localhost:11434")
+        # split_call_params moves ollama_url out of params and into transport
+        transport = transport or {}
+        base_url = transport.get("ollama_url") or "http://localhost:11434"
         url = base_url.rstrip('/') + "/api/chat"
         payload = {
             "model": self.model,
             "messages": self._prepare_messages_for_provider(msg_list),
             "stream": False,
-            **{k: v for k, v in params.items() if k not in ("ollama_url", "model")}
+            **{k: v for k, v in params.items() if k != "model"}
         }
         # Ollama supports structured output via the 'format' key
         if output_schema:
@@ -1206,6 +1208,9 @@ class LLM:
         and Gemini use different streaming protocols that may be added later;
         for now they fall back to a single-yield non-streaming call.
 
+        Failed requests and error chunks do not raise. The stream ends and
+        ``last_error`` holds the reason, matching non-streaming ``call``.
+
         Args:
             msg_list (list): Messages to send.
             wire_params (dict): Model params for the wire (transport already split).
@@ -1253,7 +1258,7 @@ class LLM:
             }
         elif self.service == 'ollama':
             ollama_native_think(params)
-            base_url = params.get("ollama_url", "http://localhost:11434")
+            base_url = transport.get("ollama_url") or "http://localhost:11434"
             url = base_url.rstrip('/') + "/api/chat"
             headers = {"Content-Type": "application/json"}
         else:
@@ -1265,7 +1270,7 @@ class LLM:
                 "model": self.model,
                 "messages": self._prepare_messages_for_provider(msg_list),
                 "stream": True,
-                **{k: v for k, v in params.items() if k not in ("ollama_url", "model")}
+                **{k: v for k, v in params.items() if k != "model"}
             }
         else:
             messages = self._prepare_messages_for_provider(msg_list)
@@ -1291,12 +1296,22 @@ class LLM:
         data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers)
 
+        # Clear any error left by an earlier call so callers such as THOUGHT
+        # never blame this stream for a previous failure.
+        self.last_error = None
+
         try:
             open_kwargs = {}
             if self.request_timeout is not None:
                 open_kwargs["timeout"] = self.request_timeout
             response = urllib.request.urlopen(req, **open_kwargs)
-        except Exception:
+        except urllib.error.HTTPError as e:
+            # The body holds the provider's reason; str(e) is only the status line
+            error_msg = e.read().decode("utf-8", errors="replace")
+            self.last_error = (error_msg or "HTTP {}".format(e.code))[:500]
+            return
+        except Exception as e:
+            self.last_error = str(e)[:500]
             return
 
         # Parse the SSE / NDJSON stream
@@ -1310,6 +1325,10 @@ class LLM:
                         chunk = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    # A 200 response can still fail partway through the stream
+                    if chunk.get("error"):
+                        self.last_error = str(chunk["error"])[:500]
+                        break
                     content = chunk.get("message", {}).get("content", "")
                     if content:
                         yield content
@@ -1331,6 +1350,9 @@ class LLM:
                         chunk = json.loads(line)
                     except json.JSONDecodeError:
                         continue
+                    if chunk.get("error"):
+                        self.last_error = str(chunk["error"])[:500]
+                        break
                     choice0 = chunk.get("choices", [{}])[0] if chunk.get("choices") else {}
                     if choice0.get("finish_reason"):
                         self.last_finish_reason = self._normalize_finish_reason(

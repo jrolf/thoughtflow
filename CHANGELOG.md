@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `LLM.chat()` supports `ollama` through its OpenAI-compatible `/v1/chat/completions` endpoint, so `AGENT(protocol="auto")` now uses native tool calls and governance options with Ollama (contributed by @cmgoffena13 via PR #77).
+
+### Changed
+- `reasoning_effort` / `reasoning` now reach Ollama instead of being silently dropped: as `reasoning_effort` in `LLM.chat()`, and as `think` in `LLM.call()` (`"none"` becomes `False`). **Upgrade note:** models that cannot think, such as `mistral:7b`, may reject the request, so remove the setting for those models (contributed by @cmgoffena13 via PR #79).
+
+### Fixed
+- `LLM.call()` honors `ollama_url`, streaming included. It previously always contacted `http://localhost:11434`.
+- `LLM.call(stream=True)` records failed requests and mid-stream error chunks in `last_error` instead of ending silently, and clears errors left by earlier calls.
+
 ## [0.3.1] - 2026-11-19
 
 Ergonomics, evaluation, serverless state, and orchestration release: adds `LLM.cassette` and thread-safe token/cost ledgers, multi-trial `Harness` baselines and comparisons, `MEMORY` belief upserts, prefix/stamp queries, slim snapshots, and branch merges, `DECIDE` explicit abstention and provenance, `THOUGHT(output_schema=, reasoning=)` and `.run()`, decoupled `run_plan` and `map_thought` combinators, bounded `PlanActAgent` replanning, and structured `ACTION` / `DELEGATE` outcome envelopes.
