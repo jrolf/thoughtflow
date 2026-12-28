@@ -562,6 +562,8 @@ class MEMORY:
         tool_calls=None,
         tool_call_id=None,
         name=None,
+        provider_state=None,
+        reasoning=None,
     ):
         """
         Add a message event with channel tracking and optional structured tool fields.
@@ -579,6 +581,10 @@ class MEMORY:
             tool_call_id: Optional string ID linking a ``tool`` role message to its
                 preceding assistant tool call. Required when ``role == 'tool'``.
             name: Optional sender or tool name stored on the message event.
+            provider_state: Optional ``{"dialect", "data"}`` dict from
+                ``LLM.chat()``, returned to the provider with this message.
+            reasoning: Optional reasoning text to keep. It is stored only and
+                is never sent back to a model.
         """
         if role not in self.valid_roles:
             raise ValueError("Invalid role '{}'. Must be one of: {}".format(role, sorted(self.valid_roles)))
@@ -630,6 +636,10 @@ class MEMORY:
             msg['name'] = str(name)
         if metadata:
             msg['metadata'] = metadata
+        if provider_state is not None:
+            msg['provider_state'] = copy.deepcopy(provider_state)
+        if reasoning:
+            msg['reasoning'] = str(reasoning)
         self._store_event('msg', msg)
 
     def add_augment(
@@ -932,6 +942,8 @@ class MEMORY:
             out['tool_call_id'] = event['tool_call_id']
         if event.get('name'):
             out['name'] = event['name']
+        if event.get('provider_state') is not None:
+            out['provider_state'] = copy.deepcopy(event['provider_state'])
         return out
 
     def get_llm_msgs(
@@ -3440,6 +3452,8 @@ class _MemoryScope:
         tool_calls=None,
         tool_call_id=None,
         name=None,
+        provider_state=None,
+        reasoning=None,
     ):
         """Append a message tagged with ``actor`` and routed to ``write_room`` by default."""
         meta = dict(metadata or {})
@@ -3457,6 +3471,8 @@ class _MemoryScope:
             tool_calls=tool_calls,
             tool_call_id=tool_call_id,
             name=name,
+            provider_state=provider_state,
+            reasoning=reasoning,
         )
 
     def add_augment(

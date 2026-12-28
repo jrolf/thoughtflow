@@ -479,9 +479,35 @@ def normalize_chat_usage(service, model, raw_usage):
     return usage
 
 
-def build_message(service, model, content, reasoning, tool_calls, finish_reason, raw_usage, echoed_model=None):
-    """Assemble the result-shape dict from its parts."""
-    return {
+def drop_provider_state(messages):
+    """
+    Remove ``provider_state`` before messages go out through ``call()``.
+
+    Only a chat dialect can use it, and providers refuse unknown message keys.
+
+    Returns:
+        list: ``messages`` itself when no message carries the key.
+    """
+    # Only lists are inspected, so a one-pass iterable is not consumed here
+    if not isinstance(messages, list):
+        return messages
+    if not any(isinstance(m, dict) and "provider_state" in m for m in messages):
+        return messages
+    return [
+        {k: v for k, v in m.items() if k != "provider_state"} if isinstance(m, dict) else m
+        for m in messages
+    ]
+
+
+def build_message(service, model, content, reasoning, tool_calls, finish_reason, raw_usage, echoed_model=None,
+                  provider_state=None):
+    """
+    Assemble the result-shape dict from its parts.
+
+    ``provider_state`` is a ``{"dialect", "data"}`` dict a dialect wants back
+    on the next turn; the key is present only when there is one.
+    """
+    message = {
         "role": "assistant",
         "content": content,
         "reasoning": reasoning,
@@ -490,6 +516,9 @@ def build_message(service, model, content, reasoning, tool_calls, finish_reason,
         "usage": normalize_chat_usage(service, model, raw_usage),
         "model": echoed_model or model,
     }
+    if provider_state is not None:
+        message["provider_state"] = provider_state
+    return message
 
 
 def message_reasoning(message):

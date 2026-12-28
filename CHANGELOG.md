@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LLM(profile=...)` states per-model facts, including how to ask for reasoning on Anthropic and Gemini. Without it, requests are unchanged (issues #95, #96).
 - `LLM.chat()` honors `cache=True` markers and takes `cache="auto"`; `apply_cache_markers` is exported. Recordings made with or without markers replay the same way (issue #98).
 - Opt-in `redact=` on `LLM` and on `MEMORY.to_json`/`to_dict`, plus `drop_private_keys` (issue #127).
+- `ChatDialect` and `LLM(dialect=...)` let `chat()` speak another provider's protocol; a client can set `supports_chat` for `AGENT` (issue #91).
+- Messages and `MEMORY.add_msg` can carry `provider_state`, which `AGENT` keeps with tool calls; `add_msg` also takes `reasoning` (issue #92).
 - `estimate_tokens` and `TokenCalibrator` estimate tokens without a tokenizer (issue #99).
 - Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
 - `make check-legacy` runs the unit tests of released versions against the current source.

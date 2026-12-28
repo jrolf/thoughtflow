@@ -44,6 +44,7 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 | `message.py` | `Message`, `MessageList`, `normalize_messages` | Optional structured message dataclass supporting `assistant` `tool_calls` and `tool` `tool_call_id` |
 | `llm.py` | `LLM`, `OpenAICompatibleLLM`, `ReplayLLM`, `ReplayMissError` | Multi-provider text generation (`call`), streaming, native `output_schema`, `last_finish_reason`, thread-safe `usage` ledger, `LLM.cassette()`, and `kind='chat'` record/replay |
 | `llm_chat.py` | `ChatError` (+ `LLM.chat` internals) | Structured OpenAI-compatible completion (`content`, separate `reasoning`, native `tool_calls`, `finish_reason`, `usage`), typed SSE stream events, and cross-thread `cancel=` socket shutdown via `http.client` |
+| `llm_dialects.py` | `ChatDialect` | The provider-specific half of `LLM.chat` (URL, headers, body, response parsing); `OpenAIDialect` is the default |
 | `llm_params.py` | Internal helpers | Unified parameter bucket pipeline (`LLM_RESERVED_KEYS`, `merge_call_params`, `split_call_params`, `normalize_usage`, `normalize_reasoning_params`) |
 | `llm_cache.py` | `cached_system`, `cached_message` | Provider-agnostic prompt-caching message markers and Anthropic `cache_control` wire adapter |
 | `providers/` | `GroqLLM`, `CerebrasLLM`, `OpenRouterLLM` | Thin `LLM` subclasses encoding production provider defaults (see [`providers/README.md`](providers/README.md)) |
