@@ -1584,7 +1584,7 @@ offline_weather = weather_tool.replay(memory)           # ReplayTOOL (or on_miss
 
 ### `MCP` — Model Context Protocol Client
 
-MCP connects to external tool servers using the open [Model Context Protocol](https://modelcontextprotocol.io). It discovers remote tools and returns them as native TOOL instances. Supports **stdio** (shell string or `shell=False` argv list) and **HTTP+SSE** (with custom `headers`, `timeout`, and `prefix` namespacing).
+MCP connects to external tool servers using the open [Model Context Protocol](https://modelcontextprotocol.io). It discovers remote tools and returns them as native TOOL instances. Supports **stdio** (shell string or `shell=False` argv list) and **Streamable HTTP** (with custom `headers`, `timeout`, and `prefix` namespacing).
 
 ```python
 from thoughtflow import MCP
@@ -2502,7 +2502,7 @@ thoughtflow/
 │   ├── thought.py       # THOUGHT — atomic cognitive unit + outcomes & retry policies
 │   ├── action.py        # ACTION — external operations base class
 │   ├── tool.py          # TOOL — LLM-selectable capabilities + ReplayTOOL
-│   ├── mcp.py           # MCP — Model Context Protocol client (stdio & HTTP+SSE)
+│   ├── mcp.py           # MCP — Model Context Protocol client (stdio & Streamable HTTP)
 │   ├── agent.py         # AGENT & tool_loop — governed write-ahead tool loop
 │   ├── delegate.py      # DELEGATE — multi-agent coordination
 │   ├── workflow.py      # WORKFLOW — step orchestration, while_, & suspend/resume

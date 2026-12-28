@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ChatDialect` and `LLM(dialect=...)` let `chat()` speak another provider's protocol; a client can set `supports_chat` for `AGENT` (issue #91).
 - Messages and `MEMORY.add_msg` can carry `provider_state`, which `AGENT` keeps with tool calls; `add_msg` also takes `reasoning` (issue #92).
 - `LLM.chat()` works natively on `anthropic` and `gemini`, and on OpenAI's Responses API with `api="responses"`, including streaming, cancel, tools, and images. `AGENT(protocol="auto")` still uses the text protocol on Anthropic and Gemini; with governance options it now runs natively where it raised before (issue #90).
+- `MCP` speaks Streamable HTTP: it sends `initialize` before the first HTTP request, keeps `Mcp-Session-Id`, and reads event-stream replies. Servers that reject `initialize` are used as before (issue #85).
+- Typed MCP errors: `MCPError` (a `RuntimeError`), `MCPAuthRequired`, `MCPUnreachable`, and `MCPTimeout` (also a `TimeoutError`) (issue #134, errors only).
 - `estimate_tokens` and `TokenCalibrator` estimate tokens without a tokenizer (issue #99).
 - Every native `AGENT` run records `finish_reason` in `{name}_outcome`.
 - `make check-legacy` runs the unit tests of released versions against the current source.

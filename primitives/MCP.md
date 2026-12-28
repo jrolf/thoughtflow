@@ -10,11 +10,20 @@ The design choice to return TOOL instances is deliberate. MCP tools are not a di
 
 ## How It Works
 
-MCP auto-detects transport from the server argument. URLs starting with `http://` or `https://` use HTTP transport: JSON-RPC requests are sent via POST to the base URL. Everything else is treated as a stdio command: the server is launched as a subprocess, and JSON-RPC flows over stdin/stdout. For stdio, the client sends an `initialize` handshake, then `notifications/initialized`, before any other calls.
+MCP auto-detects transport from the server argument. URLs starting with `http://` or `https://` use Streamable HTTP: JSON-RPC requests are sent via POST to the URL, and each reply is a JSON body or a Server-Sent Events stream. The constructor makes no network call. Before the first request the client sends `initialize` and `notifications/initialized`, then echoes `Mcp-Session-Id`. A server that rejects `initialize` is used as a plain JSON-RPC endpoint. A `tools/call` is never resent. Everything else is treated as a stdio command: the server is launched as a subprocess, and JSON-RPC flows over stdin/stdout. For stdio, the client sends an `initialize` handshake, then `notifications/initialized`, before any other calls.
 
-`list_tools(prefix=None)` sends `tools/list` and converts each returned tool into a TOOL (applying `prefix` when configured). Each TOOL's `fn` is a closure that calls `call_tool(raw_name, kwargs)` on this MCP instance. When the agent invokes the tool, the closure triggers a `tools/call` JSON-RPC request. If the server marks the result `"isError": true`, `call_tool` raises `RuntimeError` so agent loops see a real tool failure; otherwise a single text content item returns its text string and multi-item content returns the raw list.
+`list_tools(prefix=None)` sends `tools/list` and converts each returned tool into a TOOL (applying `prefix` when configured). Each TOOL's `fn` is a closure that calls `call_tool(raw_name, kwargs)` on this MCP instance. When the agent invokes the tool, the closure triggers a `tools/call` JSON-RPC request. If the server marks the result `"isError": true`, `call_tool` raises `MCPError` (a `RuntimeError`) so agent loops see a real tool failure; otherwise a single text content item returns its text string and multi-item content returns the raw list.
 
 `list_resources()` and `read_resource(uri)` support the resources protocol. Context manager support (`with MCP(...) as mcp`) ensures the stdio subprocess is terminated on exit. The `env` parameter merges additional environment variables into the subprocess environment for stdio transport.
+
+### Errors
+
+| Error | Meaning |
+|-------|---------|
+| `MCPError` | Any failure; a `RuntimeError` |
+| `MCPAuthRequired` | HTTP 401 or 403 |
+| `MCPUnreachable` | No connection, or the stdio process is gone |
+| `MCPTimeout` | No answer within `timeout`; also a `TimeoutError` |
 
 ## Inputs & Configuration
 
@@ -53,7 +62,7 @@ MCP produces TOOL instances. AGENT accepts a list of tools; MCP tools can be mer
 
 ## Considerations for Future Development
 
-- Add HTTP+SSE transport if the MCP spec evolves to require it for long-running or streaming responses.
+- Server-initiated requests and the standalone GET event stream of Streamable HTTP.
 - Support `prompts/list` and `prompts/get` for prompt templates if the protocol standardizes them.
 - Consider connection pooling or keep-alive for HTTP transport when making many calls.
 - Document recommended patterns for running MCP servers in production (process supervision, timeouts, health checks).

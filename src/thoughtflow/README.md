@@ -55,7 +55,7 @@ Every module in `src/thoughtflow/` obeys five hard invariants. Any change that v
 | `action.py` | `ACTION` | Imperative external side-effect wrapper with timing, out-of-band `{name}_status` / `{name}_error` / `{name}_outcome`, and canonical `{name}_result` storage |
 | `actions/` | 14 `ACTION` subclasses | Concrete stdlib verbs: `SAY`, `ASK`, `NOTIFY`, `SEARCH`, `FETCH`, `SCRAPE`, `READ`, `WRITE`, `POST`, `SLEEP`, `WAIT`, `NOOP`, `RUN`, `CALL` (see [`actions/README.md`](actions/README.md)) |
 | `tool.py` | `TOOL`, `ReplayTOOL` | JSON-Schema callable wrapper with `needs_context=True`, `TOOL.from_action(..., memory=)`, and hermetic `kind='tool'` record/replay/splice |
-| `mcp.py` | `MCP` | Stdlib JSON-RPC 2.0 Model Context Protocol client (`stdio` shell/argv + `http`, `prefix=` namespacing, `isError` surfacing) |
+| `mcp.py` | `MCP` | Stdlib JSON-RPC 2.0 Model Context Protocol client (`stdio` shell/argv + Streamable HTTP, typed `MCPError`s, `prefix=` namespacing, `isError` surfacing) |
 | `agent.py` | `AGENT`, `tool_loop` | Autonomous tool loop: governed write-ahead native `LLM.chat()` protocol (`allow`, `policy`, `budget`, `checkpoint`, `decision=` resume) with automatic text-JSON fallback |
 | `agents/` | `ReactAgent`, `ReflectAgent`, `PlanActAgent` | Methodology subclasses extending `AGENT` (see [`agents/README.md`](agents/README.md)) |
 | `delegate.py` | `DELEGATE`, `map_thought` | Multi-agent routing (`handoff`, `dispatch`, `dispatch_many`, `broadcast`) and parallel `map_thought` fan-out over isolated `memory.copy()` clones |
