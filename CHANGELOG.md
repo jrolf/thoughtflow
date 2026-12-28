@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-27
+
+Thanks to Cortland (@cmgoffena13), whose pull requests and reports shaped most of this release.
+
 ### Added
 - `LLM.chat()` supports `ollama` through its OpenAI-compatible `/v1/chat/completions` endpoint, so `AGENT(protocol="auto")` now uses native tool calls and governance options with Ollama (contributed by @cmgoffena13 via PR #77).
 
@@ -307,7 +311,8 @@ grown from MEMORY itself, with zero new concepts.
 ---
 
 <!-- Release links -->
-[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jrolf/thoughtflow/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/jrolf/thoughtflow/compare/v0.2.5...v0.3.0
 [0.2.5]: https://github.com/jrolf/thoughtflow/compare/v0.2.4...v0.2.5
