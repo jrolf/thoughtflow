@@ -111,7 +111,68 @@ print(llm.last_usage.get("cache_read_input_tokens"))
 
 Cache markers (`cache=True`) are stripped from replay exchange keys — recordings stay stable whether or not caching was enabled during record. Model params like `temperature` still affect replay keys.
 
+`chat()` honors marked messages too, and `chat(..., cache="auto")` marks the system prompt, tools, and newest message on services with explicit markers (Anthropic); elsewhere it changes nothing. `apply_cache_markers(messages, service)` is exported for hand-built requests.
+
 Anthropic: `cache=True` becomes `cache_control: {type: ephemeral}` on content blocks. OpenAI-compatible: automatic prefix caching on supported models; optional `prompt_cache_key` in params.
+
+---
+
+## Per-model profiles (opt-in)
+
+Models disagree about field names and about how to ask for reasoning. A `profile` states those facts once, on the client. Without one, requests are what they always were.
+
+```python
+llm = LLM(
+    "openrouter:qwen/qwen3-32b",
+    key=...,
+    profile={"thinking_format": "chat_template", "thinking_level_map": {"max": "high"}},
+    reasoning_effort="high",
+)
+```
+
+| Key | Meaning |
+|-----|---------|
+| `max_tokens_field` | Name to send `max_tokens` under, such as `max_completion_tokens` (OpenAI-style services only) |
+| `thinking_format` | How this model is asked to think (table below) |
+| `thinking_key` | Field name for the `chat_template` (default `enable_thinking`) and `effort` (default `reasoning_effort`) forms |
+| `thinking_level_map` | Translate your level to one the provider accepts, such as `{"xhigh": "high"}` |
+| `sampling` | Sampling defaults for this model; used only for settings you did not pass |
+| `context_window`, `max_output_tokens` | Informational; kept on `llm.profile` for your own code |
+
+Unknown keys raise `ValueError`. The level comes from `reasoning_effort` or `reasoning`, on one scale: `off` (or `none`), `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. Nothing about thinking is sent unless you set a level.
+
+| `thinking_format` | Sends |
+|-------------------|-------|
+| `effort` | `reasoning_effort: <level>`; nothing for `off` |
+| `chat_template` | `chat_template_kwargs: {"enable_thinking": true or false}` |
+| `anthropic_adaptive` | `thinking: {type: adaptive}` and `output_config.effort` |
+| `anthropic_budget` | `thinking: {type: enabled, budget_tokens}` |
+| `gemini_level` | `thinkingConfig.thinkingLevel` |
+| `gemini_budget` | `thinkingConfig.thinkingBudget` |
+
+Without a `thinking_format`, `call()` keeps dropping reasoning settings on Anthropic and Gemini. With an Anthropic form, sampling settings are left out, `max_tokens` defaults to 8192 (thinking counts against it), a budget needs `max_tokens` above 1024, and the returned choices hold only the answer text.
+
+---
+
+## Redaction before sending (opt-in)
+
+`redact` is a function that takes one message dict and returns what should be sent. It gets a copy, so your transcript is not changed, and recordings hold the redacted request. It sees messages only, not tool schemas, params, or the model's reply.
+
+```python
+import re
+from thoughtflow import LLM
+
+KEY_PREFIXES = re.compile(r"\b(sk-|ghp_|AKIA)[A-Za-z0-9_-]+")
+
+def hide_keys(message):
+    if isinstance(message.get("content"), str):
+        message["content"] = KEY_PREFIXES.sub("[redacted]", message["content"])
+    return message
+
+llm = LLM("openai:gpt-4o", key=..., redact=hide_keys)
+```
+
+That example catches a few common prefixes; it is not a secret scanner. `drop_private_keys` is a ready-made hook that removes keys starting with `_`. `memory.to_json(redact=hide_keys)` and `memory.to_dict(redact=...)` apply the same kind of function to stored messages in the export only; logs, variables, and recorded exchanges are not passed to it.
 
 ---
 
