@@ -31,9 +31,11 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 | `default_params` | Dict of defaults merged first; explicit keywords win on conflict |
 | `**kwargs` | Default model + transport params (see buckets below) |
 
-`timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout` and `key`. LLM has no retry option. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
+`timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout`, `key`, and `retry`. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
 
 `raise_errors` (default `False`): when True, `call` raises `ChatError` (also exported as `LLMError`) for a failed request in place of returning `[]`. The error carries `status`, `body`, `retryable`, `kind` (`auth`, `rate_limit`, `timeout`, `server`, `bad_request`, `network`, `aborted`, or `None`), and `retry_after`. An instance is callable: `llm(msgs)` is `llm.call(msgs)`. `LLM.cassette(path, model_id="openai:gpt-4o", key=...)` records or replays without a `live=` factory.
+
+Resilience options, all `None` by default, and with `None` none of the machinery exists: `retry` (count, or a dict with `max`, `rate_limit_max`, `backoff_s`, `max_backoff_s`, `honor_retry_after`, `on_timeout`), `deadline_s` (whole call, retries included), `stall_s` (streams only), and `on_rejected_param="strip_once"`. Streams retry only before their first chunk. With `deadline_s` or `stall_s`, `call()` does not honor proxy environment variables. `THOUGHT` retries multiply with these. `chat(..., on_event=fn)` streams to `fn` and returns the final message.
 
 ### Param buckets
 

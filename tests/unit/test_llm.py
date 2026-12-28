@@ -1013,11 +1013,11 @@ class TestLLMConstructorOptions:
             LLM("openai:gpt-4o", api_key="k")
 
     def test_max_retries_warns(self):
-        with pytest.warns(UserWarning, match="no retry option"):
+        with pytest.warns(UserWarning, match="'retry'"):
             LLM("openai:gpt-4o", key="k", max_retries=2)
 
     def test_retries_warns(self):
-        with pytest.warns(UserWarning, match="no retry option"):
+        with pytest.warns(UserWarning, match="'retry'"):
             LLM("openai:gpt-4o", key="k", retries=2)
 
     def test_misnamed_key_inside_default_params_warns(self):

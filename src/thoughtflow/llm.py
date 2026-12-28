@@ -24,6 +24,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import warnings
 import urllib.request
 import urllib.error
@@ -52,16 +53,26 @@ from thoughtflow.llm_chat import (
     build_message,
     chat_endpoint,
     error_kind,
+    expiry_error,
     feed_stream_chunk,
     finish_stream_state,
     is_retryable_status,
     iter_stream_chunks,
     message_to_events,
     new_stream_state,
+    new_watch,
     open_chat_request,
     parse_retry_after,
     read_chat_response,
     shutdown_connection,
+    watched_lines,
+)
+from thoughtflow.llm_resilience import (
+    check_seconds,
+    find_rejected_param,
+    open_watched,
+    parse_retry,
+    with_retries,
 )
 
 
@@ -229,6 +240,13 @@ class LLM:
                 ``ChatError`` (also named ``LLMError``) for a failed request in
                 place of returning an empty result. Default False.
 
+                Resilience options, all off by default: ``retry`` (a number of
+                retries or a policy dict, see ``parse_retry``), ``deadline_s``
+                (wall-clock budget for a whole call, retries included),
+                ``stall_s`` (longest silence allowed while streaming), and
+                ``on_rejected_param="strip_once"`` (drop a parameter the
+                provider rejects by name and send once more).
+
                 Transport options, kept out of the JSON body: ``base_url``
                 (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
                 ``referer``, ``title``, ``ollama_url``.
@@ -242,8 +260,7 @@ class LLM:
                 These names emit a ``UserWarning`` because they are easy to
                 confuse with client options from other libraries:
                 ``timeout`` (use ``request_timeout``), ``api_key`` (use
-                ``key``), ``max_retries``, and ``retries`` (LLM has no retry
-                option). ``api_key`` is then discarded so a secret never
+                ``key``), ``max_retries``, and ``retries`` (use ``retry``). ``api_key`` is then discarded so a secret never
                 reaches a request body. The others are kept as ordinary
                 defaults, as in earlier releases.
         """
@@ -290,6 +307,13 @@ class LLM:
         self.raise_errors = bool(kwargs.pop('raise_errors', False))
         # The latest failure on each thread, for call() to raise when asked to
         self._local = threading.local()
+        self.retry = parse_retry(kwargs.pop('retry', None))
+        self.deadline_s = check_seconds('deadline_s', kwargs.pop('deadline_s', None))
+        self.stall_s = check_seconds('stall_s', kwargs.pop('stall_s', None))
+        self.on_rejected_param = kwargs.pop('on_rejected_param', None)
+        if self.on_rejected_param not in (None, "strip_once"):
+            raise ValueError("on_rejected_param must be None or 'strip_once'")
+        self._rejected_params = set()
 
         # Catch a short list of misspellings. Validating every model parameter
         # would break whenever a provider adds a new one.
@@ -874,8 +898,12 @@ class LLM:
             key, request = self._request_signature(msg_list, merged, output_schema)
 
         self._local.failure = None
+        self._drop_rejected(wire_params)
         if stream:
-            gen = self._stream(msg_list, wire_params, transport, output_schema)
+            if self.retry or self.on_rejected_param or self.deadline_s or self.stall_s:
+                gen = self._resilient_stream(msg_list, wire_params, transport, output_schema)
+            else:
+                gen = self._stream(msg_list, wire_params, transport, output_schema)
             if self.raise_errors:
                 gen = self._raise_after_stream(gen)
             if recording:
@@ -887,29 +915,116 @@ class LLM:
         if output_schema:
             call_params['_output_schema'] = output_schema
 
-        if self.service == 'openai':
-            choices = self._call_openai(msg_list, call_params, transport)
-        elif self.service == 'groq':
-            choices = self._call_groq(msg_list, call_params, transport)
-        elif self.service == 'anthropic':
-            choices = self._call_anthropic(msg_list, call_params, transport)
-        elif self.service == 'ollama':
-            choices = self._call_ollama(msg_list, call_params, transport)
-        elif self.service == 'gemini':
-            choices = self._call_gemini(msg_list, call_params, transport)
-        elif self.service == 'openrouter':
-            choices = self._call_openrouter(msg_list, call_params, transport)
-        else:
-            raise ValueError("Unsupported service '{}'.".format(self.service))
+        deadline = self._new_deadline()
+        outcome = {}
 
-        # Raised here, after the provider method, so one that tries a second key
-        # or endpoint has had its chance to succeed
-        if self.raise_errors:
-            self._raise_failure()
+        def send():
+            """One request. The provider methods pop keys, so give them a copy."""
+            self._local.failure = None
+            self._local.watch = new_watch(self.deadline_s, deadline, None)
+            try:
+                outcome["choices"] = self._dispatch_call(msg_list, dict(call_params), transport)
+            finally:
+                self._local.watch = None
+            # Raised here, after the provider method, so one that tries a second
+            # key or endpoint has had its chance to succeed
+            if self.raise_errors or self.retry or self.on_rejected_param:
+                self._raise_failure()
+            return outcome["choices"]
+
+        try:
+            choices = with_retries(
+                self.retry, lambda: self._strip_once(send, call_params), deadline=deadline)
+        except ChatError:
+            if self.raise_errors or "choices" not in outcome:
+                raise
+            choices = outcome["choices"]
 
         if recording:
             self._record_exchange(key, request, choices)
         return choices
+
+    def _dispatch_call(self, msg_list, params, transport):
+        """Send one non-streaming request through this service's provider method."""
+        if self.service == 'openai':
+            return self._call_openai(msg_list, params, transport)
+        if self.service == 'groq':
+            return self._call_groq(msg_list, params, transport)
+        if self.service == 'anthropic':
+            return self._call_anthropic(msg_list, params, transport)
+        if self.service == 'ollama':
+            return self._call_ollama(msg_list, params, transport)
+        if self.service == 'gemini':
+            return self._call_gemini(msg_list, params, transport)
+        if self.service == 'openrouter':
+            return self._call_openrouter(msg_list, params, transport)
+        raise ValueError("Unsupported service '{}'.".format(self.service))
+
+    def _new_deadline(self):
+        """The ``time.monotonic`` value this call must not pass, or None."""
+        if self.deadline_s is None:
+            return None
+        return time.monotonic() + self.deadline_s
+
+    def _drop_rejected(self, wire):
+        """Remove parameters this provider has already rejected by name."""
+        for name in self._rejected_params:
+            wire.pop(name, None)
+
+    def _strip_once(self, send, wire):
+        """
+        Run ``send``, and on a named bad parameter remove it and send again.
+
+        Does nothing beyond ``send()`` unless ``on_rejected_param`` is set.
+
+        Args:
+            send (callable): Builds its request from ``wire`` each time.
+            wire (dict): Mutable wire parameters.
+        """
+        if self.on_rejected_param is None:
+            return send()
+        try:
+            return send()
+        except ChatError as exc:
+            name = find_rejected_param(exc, wire)
+            if name is None:
+                raise
+            del wire[name]
+            self._rejected_params.add(name)
+            return send()
+
+    def _resilient_stream(self, msg_list, wire, transport, output_schema):
+        """
+        ``_stream`` with limits and retries. Once text is out, nothing is resent.
+        """
+        deadline = self._new_deadline()
+        # Anthropic and Gemini answer in one piece here, so they cannot stall
+        stall_s = None if self.service in ("anthropic", "gemini") else self.stall_s
+
+        def start():
+            """Send one request and read up to its first chunk."""
+            self._local.failure = None
+            self._local.watch = new_watch(self.deadline_s, deadline, stall_s)
+            try:
+                chunks = self._stream(msg_list, dict(wire), transport, output_schema)
+                for first in chunks:
+                    if first or self._local.failure is None:
+                        return first, chunks
+                self._raise_failure()
+                return None, chunks
+            finally:
+                self._local.watch = None
+
+        try:
+            first, chunks = with_retries(
+                self.retry, lambda: self._strip_once(start, wire), deadline=deadline)
+        except ChatError:
+            if self.raise_errors:
+                raise
+            return
+        if first is not None:
+            yield first
+            yield from chunks
 
     def _note_failure(self, message, **details):
         """Keep this thread's latest ``call()`` failure as a ``ChatError``."""
@@ -932,7 +1047,8 @@ class LLM:
     # Structured chat (see thoughtflow/llm_chat.py for the full contract)
     # ------------------------------------------------------------------
 
-    def chat(self, messages, tools=None, params=None, stream=False, cancel=None):
+    def chat(self, messages, tools=None, params=None, stream=False, cancel=None,
+             on_event=None):
         """
         Structured chat completion: native tool calls, separate reasoning, usage.
 
@@ -953,6 +1069,9 @@ class LLM:
                 abort. The socket is shut down at once. A stream ends with a
                 ``done`` event whose ``finish_reason`` is ``"aborted"``; a
                 non-streaming call returns an aborted message.
+            on_event (callable, optional): Called with each stream event while
+                the call streams; ``chat`` then returns the final message dict.
+                An exception from it closes the connection and propagates.
 
         Returns:
             dict or generator: The message dict (``stream=False``) or the event
@@ -982,17 +1101,75 @@ class LLM:
             key, request = self._chat_signature(messages, tools, merged)
 
         url, headers = chat_endpoint(self.service, self.api_key, transport)
-        payload = build_chat_payload(self.model, messages, tools, wire_params, stream)
-        body = json.dumps(payload).encode("utf-8")
+        self._drop_rejected(wire_params)
+        streaming = stream or on_event is not None
+        deadline = self._new_deadline()
 
-        if stream:
-            events = self._chat_stream(url, headers, body, cancel)
+        def send():
+            """Build the body from the current parameters and send it once."""
+            payload = build_chat_payload(self.model, messages, tools, wire_params, streaming)
+            body = json.dumps(payload).encode("utf-8")
+            watch = new_watch(self.deadline_s, deadline, self.stall_s if streaming else None)
+            if streaming:
+                return self._chat_stream(url, headers, body, cancel, watch)
+            return self._chat_once(url, headers, body, cancel, watch)
+
+        if streaming:
+            if self.retry or self.on_rejected_param:
+                events = self._resilient_chat_stream(send, wire_params, cancel, deadline)
+            else:
+                events = send()
             if key is not None:
-                return self._record_chat_stream(events, key, request)
+                events = self._record_chat_stream(events, key, request)
+            if on_event is not None:
+                return self._deliver_events(events, on_event)
             return events
-        message = self._chat_once(url, headers, body, cancel)
+
+        try:
+            message = with_retries(
+                self.retry, lambda: self._strip_once(send, wire_params), cancel, deadline)
+        except ChatError as exc:
+            # Cancelled while waiting to retry
+            if exc.status != "aborted":
+                raise
+            message = build_message(self.service, self.model, "", "", [], "aborted", None)
         if key is not None:
             self._record_chat_message(key, request, message)
+        return message
+
+    def _resilient_chat_stream(self, send, wire, cancel, deadline):
+        """Retry a chat stream, but only until its first event."""
+        def start():
+            """Open a stream and read its first event."""
+            events = send()
+            return next(events), events
+
+        try:
+            first, events = with_retries(
+                self.retry, lambda: self._strip_once(start, wire), cancel, deadline)
+        except ChatError as exc:
+            if exc.status != "aborted":
+                raise
+            message = build_message(self.service, self.model, "", "", [], "aborted", None)
+            yield {"type": "done", "message": message}
+            return
+        yield first
+        yield from events
+
+    @staticmethod
+    def _deliver_events(events, on_event):
+        """Feed each event to ``on_event`` and return the final message."""
+        message = None
+        try:
+            for event in events:
+                on_event(event)
+                if event["type"] == "done":
+                    message = event["message"]
+        finally:
+            # Closes the connection when the callback raised part way through
+            close = getattr(events, "close", None)
+            if close:
+                close()
         return message
 
     def _chat_signature(self, messages, tools, merged):
@@ -1034,11 +1211,11 @@ class LLM:
         if self.on_usage and callable(self.on_usage) and self.last_usage:
             self.on_usage(self.last_usage)
 
-    def _chat_once(self, url, headers, body, cancel):
+    def _chat_once(self, url, headers, body, cancel, watch=None):
         """One non-streaming chat request. Returns the message dict."""
         try:
             connection, response, finished = open_chat_request(
-                url, headers, body, self.request_timeout, cancel)
+                url, headers, body, self.request_timeout, cancel, watch)
         except ChatError as exc:
             self.last_error = str(exc)[:500]
             self.last_usage = None
@@ -1047,27 +1224,32 @@ class LLM:
             raise
         try:
             message = read_chat_response(self.service, self.model, response)
+            # A socket shut by the watcher can look like a complete body
+            if watch is not None and watch["reason"]:
+                raise expiry_error(watch)
         except (OSError, http.client.HTTPException) as exc:
             if cancel is not None and cancel.is_set():
                 return build_message(self.service, self.model, "", "", [], "aborted", None)
-            self.last_error = str(exc)[:500]
-            raise ChatError(
+            failure = expiry_error(watch) or ChatError(
                 "Network error: {}".format(exc), retryable=True, kind=error_kind(None, exc))
+            self.last_error = str(failure if watch else exc)[:500]
+            raise failure
         except ChatError as exc:
-            self.last_error = str(exc)[:500]
-            raise
+            failure = expiry_error(watch) or exc
+            self.last_error = str(failure)[:500]
+            raise failure
         finally:
             finished.set()
             shutdown_connection(connection)
         self._note_chat_message(message)
         return message
 
-    def _chat_stream(self, url, headers, body, cancel):
+    def _chat_stream(self, url, headers, body, cancel, watch=None):
         """Generator behind ``chat(stream=True)``. Yields events, ends with ``done``."""
         state = new_stream_state()
         try:
             connection, response, finished = open_chat_request(
-                url, headers, body, self.request_timeout, cancel)
+                url, headers, body, self.request_timeout, cancel, watch)
         except ChatError as exc:
             self.last_error = str(exc)[:500]
             if exc.status == "aborted":
@@ -1075,8 +1257,9 @@ class LLM:
                 return
             raise
         aborted = False
+        lines = response if watch is None else watched_lines(response, watch)
         try:
-            for chunk in iter_stream_chunks(response):
+            for chunk in iter_stream_chunks(lines):
                 for event in feed_stream_chunk(state, chunk):
                     yield event
                 if cancel is not None and cancel.is_set():
@@ -1086,17 +1269,25 @@ class LLM:
             if cancel is not None and cancel.is_set():
                 aborted = True
             else:
-                self.last_error = str(exc)[:500]
-                raise ChatError(
+                failure = expiry_error(watch) or ChatError(
                     "Network error: {}".format(exc), retryable=True, kind=error_kind(None, exc))
+                self.last_error = str(failure if watch else exc)[:500]
+                raise failure
         except ChatError as exc:
-            self.last_error = str(exc)[:500]
-            raise
+            failure = expiry_error(watch) or exc
+            self.last_error = str(failure)[:500]
+            raise failure
         finally:
             finished.set()
             shutdown_connection(connection)
         if cancel is not None and cancel.is_set():
             aborted = True
+        # Cut off by the watcher before the model said it was done
+        cut_off = watch is not None and watch["reason"] and state["finish_reason"] is None
+        if cut_off and not aborted:
+            failure = expiry_error(watch)
+            self.last_error = str(failure)[:500]
+            raise failure
         empty = not state["content"] and not state["reasoning"] and not state["tool_calls"]
         if empty and not aborted and state["finish_reason"] is None:
             self.last_error = "Stream ended with no content"
@@ -1503,16 +1694,14 @@ class LLM:
         req = urllib.request.Request(url, data=data, headers=headers)
 
         self._local.failure = None
+        watch = getattr(self._local, "watch", None)
 
         # Clear any error left by an earlier call so callers such as THOUGHT
         # never blame this stream for a previous failure.
         self.last_error = None
 
         try:
-            open_kwargs = {}
-            if self.request_timeout is not None:
-                open_kwargs["timeout"] = self.request_timeout
-            response = urllib.request.urlopen(req, **open_kwargs)
+            response = self._open_url(req, watch)
         except urllib.error.HTTPError as e:
             # The body holds the provider's reason; str(e) is only the status line
             error_msg = e.read().decode("utf-8", errors="replace")
@@ -1574,6 +1763,10 @@ class LLM:
                     content = delta.get("content", "")
                     if content:
                         yield content
+        except ChatError as exc:
+            # Only a watched response raises this: a deadline or stall expired
+            self.last_error = str(exc)[:500]
+            self._local.failure = exc
         finally:
             response.close()
 
@@ -1610,12 +1803,10 @@ class LLM:
         when configured and the response includes a usage block.
         """
         self._local.failure = None
+        watch = getattr(self._local, "watch", None)
         try:
             req = urllib.request.Request(url, data=data, headers=headers)
-            open_kwargs = {}
-            if self.request_timeout is not None:
-                open_kwargs["timeout"] = self.request_timeout
-            with urllib.request.urlopen(req, **open_kwargs) as response:
+            with self._open_url(req, watch) as response:
                 response_data = response.read().decode("utf-8")
                 try:
                     parsed = json.loads(response_data)
@@ -1659,6 +1850,17 @@ class LLM:
             self._note_transport_failure(e)
             return {"error": str(e)}
 
+    def _open_url(self, request, watch):
+        """
+        Send a ``call()`` request: ``urlopen``, or the watched opener under limits.
+        """
+        if watch is not None:
+            return open_watched(request, self.request_timeout, watch)
+        open_kwargs = {}
+        if self.request_timeout is not None:
+            open_kwargs["timeout"] = self.request_timeout
+        return urllib.request.urlopen(request, **open_kwargs)
+
     def _note_provider_failure(self, error):
         """Note an error object returned inside a successful HTTP response."""
         self._note_failure(
@@ -1681,6 +1883,9 @@ class LLM:
 
     def _note_transport_failure(self, exc):
         """Note a request that got no HTTP response at all."""
+        if isinstance(exc, ChatError):
+            self._local.failure = exc
+            return
         kind = error_kind(None, exc)
         self._note_failure(
             "Network error: {}".format(exc),
@@ -1877,7 +2082,8 @@ class ReplayLLM(LLM):
             return _single_yield()
         return choices
 
-    def chat(self, messages, tools=None, params=None, stream=False, cancel=None):
+    def chat(self, messages, tools=None, params=None, stream=False, cancel=None,
+             on_event=None):
         """
         Serve a recorded structured chat exchange (see ``LLM.chat``).
 
@@ -1902,7 +2108,10 @@ class ReplayLLM(LLM):
                     "construct the ReplayLLM with on_miss=<live LLM> to fall "
                     "back.".format(key)
                 )
-            return self.on_miss.chat(messages, tools=tools, params=params, stream=stream, cancel=cancel)
+            # Passed on only when set, since custom clients may not take it
+            extra = {} if on_event is None else {"on_event": on_event}
+            return self.on_miss.chat(
+                messages, tools=tools, params=params, stream=stream, cancel=cancel, **extra)
         idx = min(self._cursor[key], len(recorded) - 1)
         self._cursor[key] += 1
         message = copy.deepcopy(recorded[idx][0])
@@ -1912,6 +2121,8 @@ class ReplayLLM(LLM):
         self._note_chat_message(message)
         if self._record_memory is not None:
             self._record_chat_message(key, _request, message)
+        if on_event is not None:
+            return self._deliver_events(iter(message_to_events(message)), on_event)
         if stream:
             return iter(message_to_events(message))
         return message

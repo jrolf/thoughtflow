@@ -66,6 +66,7 @@ import json
 import math
 import socket
 import threading
+import time
 import urllib.parse
 
 from thoughtflow.llm_params import normalize_usage
@@ -270,25 +271,107 @@ def shutdown_connection(connection):
         pass
 
 
-def _watch_cancel(cancel, connection, finished):
-    """Background watcher: when ``cancel`` is set, abort the connection."""
+def new_watch(deadline_s, deadline, stall_s):
+    """
+    Describe the time limits on one request, or None when there are none.
+
+    Args:
+        deadline_s (float or None): The caller's budget, used in messages.
+        deadline (float or None): ``time.monotonic`` value the call must not pass.
+        stall_s (float or None): Longest silence allowed while streaming.
+
+    Returns:
+        dict or None: ``last`` is when the current wait on the server began
+        (None while not waiting), and ``reason`` is set by the watcher.
+    """
+    if deadline is None and stall_s is None:
+        return None
+    return {
+        "deadline_s": deadline_s, "deadline": deadline, "stall_s": stall_s,
+        "last": None, "reason": None,
+    }
+
+
+def expiry_error(watch):
+    """
+    Return the ``ChatError`` for a limit that has been hit, else None.
+
+    Args:
+        watch (dict or None): From ``new_watch``.
+    """
+    if watch is None:
+        return None
+    reason = watch["reason"]
+    if reason is None and watch["deadline"] is not None and time.monotonic() >= watch["deadline"]:
+        reason = "deadline"
+    if reason == "deadline":
+        message = "Deadline of {} seconds exceeded".format(watch["deadline_s"])
+    elif reason == "stall":
+        message = "Stream stalled for {} seconds".format(watch["stall_s"])
+    else:
+        return None
+    return ChatError(message, retryable=True, kind="timeout")
+
+
+def watched_lines(response, watch):
+    """
+    Iterate response lines, timing only the waits on the server.
+
+    The time a consumer spends between lines is not counted as a stall.
+    """
+    lines = iter(response)
+    while True:
+        watch["last"] = time.monotonic()
+        try:
+            line = next(lines)
+        except StopIteration:
+            return
+        finally:
+            watch["last"] = None
+        yield line
+
+
+def _watch_cancel(cancel, connection, finished, watch=None):
+    """Background watcher: abort the connection on ``cancel`` or an expired limit."""
     while not finished.is_set():
-        if cancel.wait(0.05):
+        if cancel is None:
+            finished.wait(0.05)
+        elif cancel.wait(0.05):
             if not finished.is_set():
                 shutdown_connection(connection)
             return
+        if watch is None or finished.is_set():
+            continue
+        now = time.monotonic()
+        last = watch["last"]
+        if watch["deadline"] is not None and now >= watch["deadline"]:
+            watch["reason"] = "deadline"
+        elif watch["stall_s"] is not None and last is not None and now - last >= watch["stall_s"]:
+            watch["reason"] = "stall"
+        if watch["reason"]:
+            shutdown_connection(connection)
+            return
 
 
-def open_chat_request(url, headers, body, timeout, cancel):
+def open_chat_request(url, headers, body, timeout, cancel, watch=None):
     """
     Open the HTTP request and return ``(connection, response, finished)``.
 
     ``finished`` is an Event the caller sets when done with the response, which
-    lets the cancel watcher thread exit. The watcher exists only when ``cancel``
-    is given. Raises ``ChatError`` for HTTP errors and network failures, and
-    marks an abort (cancel set while connecting or waiting for headers) with a
-    ``ChatError`` whose ``status`` is ``"aborted"``.
+    lets the watcher thread exit. The watcher exists only when ``cancel`` or
+    ``watch`` (from ``new_watch``) is given. Raises ``ChatError`` for HTTP
+    errors, network failures, and expired limits, and marks an abort (cancel
+    set while connecting or waiting for headers) with a ``ChatError`` whose
+    ``status`` is ``"aborted"``.
     """
+    if watch is not None:
+        if watch["deadline"] is not None:
+            # Also bounds connecting, before the watcher has a socket to shut
+            remaining = watch["deadline"] - time.monotonic()
+            if remaining <= 0:
+                raise expiry_error(watch)
+            timeout = remaining if timeout is None else min(timeout, remaining)
+        watch["last"] = time.monotonic()
     parts = urllib.parse.urlsplit(url)
     connection_class = http.client.HTTPSConnection if parts.scheme == "https" else http.client.HTTPConnection
     connection = connection_class(parts.netloc, timeout=timeout)
@@ -297,8 +380,9 @@ def open_chat_request(url, headers, body, timeout, cancel):
     try:
         connection.connect()
         connection.tf_sock = connection.sock
-        if cancel is not None:
-            watcher = threading.Thread(target=_watch_cancel, args=(cancel, connection, finished), daemon=True)
+        if cancel is not None or watch is not None:
+            watcher = threading.Thread(
+                target=_watch_cancel, args=(cancel, connection, finished, watch), daemon=True)
             watcher.start()
         connection.request("POST", path, body, headers)
         response = connection.getresponse()
@@ -307,8 +391,14 @@ def open_chat_request(url, headers, body, timeout, cancel):
         shutdown_connection(connection)
         if cancel is not None and cancel.is_set():
             raise ChatError("aborted", status="aborted")
-        raise ChatError(
+        raise expiry_error(watch) or ChatError(
             "Network error: {}".format(exc), retryable=True, kind=error_kind(None, exc))
+    if watch is not None:
+        watch["last"] = None
+        if watch["reason"]:
+            finished.set()
+            shutdown_connection(connection)
+            raise expiry_error(watch)
 
     if response.status >= 400:
         body_text = response.read().decode("utf-8", errors="replace")[:2000]

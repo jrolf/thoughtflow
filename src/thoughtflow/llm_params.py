@@ -23,6 +23,10 @@ LLM_RESERVED_KEYS = frozenset({
     "on_usage",
     "allow_reasoning_fallback",
     "raise_errors",
+    "retry",
+    "deadline_s",
+    "stall_s",
+    "on_rejected_param",
 })
 
 # Names that look like client options but are not LLM constructor arguments.
@@ -31,8 +35,8 @@ LLM_RESERVED_KEYS = frozenset({
 LLM_MISNAMED_OPTIONS = {
     "timeout": "request_timeout",
     "api_key": "key",
-    "max_retries": None,
-    "retries": None,
+    "max_retries": "retry",
+    "retries": "retry",
 }
 
 # OpenAI-compatible services pass wire params through unchanged.

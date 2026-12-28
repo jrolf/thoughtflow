@@ -52,7 +52,7 @@ Switching providers is a one-line change. Everything built on top of the LLM —
 
 ## Parameters and Defaults
 
-Constructor kwargs become defaults applied to every call. Per-call `params` override them. The merged result is always available on `last_params`. You can also pass those defaults as `default_params={...}`; an explicit keyword wins when both name the same setting. `timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout` and `key`. LLM has no retry option. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
+Constructor kwargs become defaults applied to every call. Per-call `params` override them. The merged result is always available on `last_params`. You can also pass those defaults as `default_params={...}`; an explicit keyword wins when both name the same setting. `timeout`, `api_key`, `max_retries`, and `retries` emit a `UserWarning` at construction, because they are not LLM options. Use `request_timeout`, `key`, and `retry`. `api_key` is discarded after the warning so it never reaches a request body; the others are kept as ordinary defaults.
 
 ### Param buckets
 
@@ -149,6 +149,33 @@ except LLMError as exc:
 `LLMError` is another name for `ChatError`, which `chat()` has always raised. `kind` is `auth`, `rate_limit`, `timeout`, `server`, `bad_request`, `network`, `aborted`, or `None`. `retry_after` is the numeric `Retry-After` header when the server sent one. A streamed call raises where the stream would have ended. `THOUGHT` and `DECIDE` handle a raising client the same way they handle a quiet one, and `THOUGHT` adds `error_kind` to `{name}_outcome`.
 
 An `LLM` can also be called like a function: `llm(messages)` is `llm.call(messages)`.
+
+## Deadlines, stalls, and retries (opt-in)
+
+None of this exists until you ask for it: without these options there is one request, no timer, and no extra thread.
+
+```python
+llm = LLM(
+    "openai:gpt-4o",
+    key="sk-...",
+    retry=2,                          # or a policy dict, below
+    deadline_s=60,                    # the whole call, retries included
+    stall_s=20,                       # longest silence while streaming
+    on_rejected_param="strip_once",   # drop a parameter the provider names as bad
+)
+```
+
+**`retry`** repeats rate limits, server errors, and network failures. A number is the count of retries. A dict accepts `max`, `rate_limit_max` (defaults to `max`), `backoff_s` (1.0, doubled each time), `max_backoff_s` (30.0), `honor_retry_after` (True), and `on_timeout` (False, because a request that timed out may still be running and billed). No wait starts if it would pass the deadline. A stream is retried only before its first chunk or event, so nothing is ever delivered twice. A quiet `call()` that runs out of retries returns what it always returns on failure.
+
+**`deadline_s`** and **`stall_s`** end a request by shutting its socket, with a `ChatError` of kind `timeout` (or `[]` plus `last_error` from a quiet `call()`). `stall_s` applies to streams only, counts the wait for the first byte, and does not count time your own code spends between chunks. With either set, `call()` uses `http.client` as `chat()` does, so proxy environment variables and redirects are not followed.
+
+**`on_rejected_param="strip_once"`** handles a 400 that names a parameter you set: it is removed, remembered on this instance, and the request is sent once more. `model`, `messages`, `tools`, and `stream` are never removed.
+
+`THOUGHT` has its own `retry=` and `max_retries`. They sit on top of these, so the attempt counts multiply.
+
+### Streaming with a callback
+
+`chat(messages, on_event=fn)` streams, calls `fn(event)` for each event, and returns the final message dict.
 
 ## Structured Chat (`LLM.chat`)
 
