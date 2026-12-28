@@ -217,7 +217,8 @@ class LLM:
             secret (str): Optional secondary credential.
             **kwargs: Reserved client options (``request_timeout=120``, ``on_usage``,
                 ``record``, ``allow_reasoning_fallback=False``), transport options
-                (``base_url``, ``extra_headers``, ``referer``, ``title``, ``ollama_url``),
+                (``base_url`` for ``openai``, ``openrouter``, and ``groq``;
+                ``extra_headers``, ``referer``, ``title``, ``ollama_url``),
                 and default wire model parameters (``temperature``, ``max_tokens``, etc.).
         """
         # Parse model ID on the first colon so local tags like "ollama:mistral:7b" survive intact
@@ -1039,7 +1040,9 @@ class LLM:
         return choices
 
     def _call_groq(self, msg_list, params, transport=None):
-        url = "https://api.groq.com/openai/v1/chat/completions"
+        transport = transport or {}
+        base_url = transport.get("base_url") or "https://api.groq.com/openai/v1"
+        url = base_url.rstrip("/") + "/chat/completions"
 
         output_schema = params.pop('_output_schema', None)
         allow_reasoning = params.pop('_allow_reasoning_fallback', self.allow_reasoning_fallback)
@@ -1195,7 +1198,8 @@ class LLM:
         transport = transport or {}
         output_schema = params.pop('_output_schema', None)
         allow_reasoning = params.pop('_allow_reasoning_fallback', self.allow_reasoning_fallback)
-        url = "https://openrouter.ai/api/v1/chat/completions"
+        base_url = transport.get("base_url") or "https://openrouter.ai/api/v1"
+        url = base_url.rstrip("/") + "/chat/completions"
         payload = {
             "model": self.model,
             "messages": self._prepare_messages_for_provider(msg_list),
@@ -1337,14 +1341,16 @@ class LLM:
         if self.service == 'openai':
             url, headers, is_local = self._resolve_openai_transport(transport)
         elif self.service == 'groq':
-            url = "https://api.groq.com/openai/v1/chat/completions"
+            base_url = transport.get("base_url") or "https://api.groq.com/openai/v1"
+            url = base_url.rstrip("/") + "/chat/completions"
             headers = {
                 "Authorization": "Bearer " + self.api_key,
                 "Content-Type": "application/json",
                 "User-Agent": "Groq/Python 0.9.0",
             }
         elif self.service == 'openrouter':
-            url = "https://openrouter.ai/api/v1/chat/completions"
+            base_url = transport.get("base_url") or "https://openrouter.ai/api/v1"
+            url = base_url.rstrip("/") + "/chat/completions"
             headers = {
                 "Authorization": "Bearer " + self.api_key,
                 "Content-Type": "application/json",

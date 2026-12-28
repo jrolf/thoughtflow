@@ -161,6 +161,37 @@ class TestOllamaChatEndpoint:
         LLM("ollama:test-model", key="", ollama_url=host).chat(history, tools=TOOLS)
         assert provider.bodies[0]["messages"] == history
 
+
+class TestOpenRouterAndGroqChatBaseUrl:
+    """Issue #89: chat() honors base_url for OpenRouter and Groq."""
+
+    @pytest.mark.parametrize("service, public_url, custom_base", [
+        ("openrouter", "https://openrouter.ai/api/v1/chat/completions", "https://proxy.example/api/v1"),
+        ("groq", "https://api.groq.com/openai/v1/chat/completions", "https://proxy.example/openai/v1"),
+    ])
+    def test_chat_endpoint_uses_custom_and_public_urls(self, service, public_url, custom_base):
+        url, headers = chat_endpoint(service, "k", {"base_url": custom_base + "/"})
+        assert url == custom_base + "/chat/completions"
+        public, public_headers = chat_endpoint(service, "k", {})
+        assert public == public_url
+        if service == "openrouter":
+            assert headers["HTTP-Referer"] == "https://your-app.com"
+            assert headers["X-Title"] == "ThoughtFlow"
+            assert public_headers["HTTP-Referer"] == "https://your-app.com"
+        else:
+            assert headers["User-Agent"] == "Groq/Python 0.9.0"
+            assert public_headers["User-Agent"] == "Groq/Python 0.9.0"
+
+    @pytest.mark.parametrize("model_id", [
+        "openrouter:test-model",
+        "groq:test-model",
+    ])
+    def test_chat_posts_to_custom_base_url(self, provider, model_id):
+        llm = LLM(model_id, key="k", base_url=provider.base_url)
+        llm.chat([{"role": "user", "content": "go"}])
+        assert provider.bodies
+        assert "base_url" not in provider.bodies[0]
+
     def test_ollama_chat_sends_reasoning_effort(self, provider):
         host = provider.base_url.rsplit("/v1", 1)[0]
         llm = LLM("ollama:test-model", key="", ollama_url=host, reasoning_effort="none")
