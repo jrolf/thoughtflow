@@ -210,6 +210,8 @@ ThoughtFlow uses a small set of internal message roles. Beyond the familiar `use
 - `action`/`result` become `tool` for OpenAI-style APIs and `assistant` for Anthropic.
 - Gemini maps `action`/`result`/`assistant` to `model` and `system` to `user`.
 
+For `openai`, `groq`, `openrouter`, and `ollama`, an `action` followed by its `result` (as written by the text-protocol agent loop) is sent as an assistant message with `tool_calls` plus the `tool` message answering it. A `tool` message with no matching call is invalid, and some model templates silently drop it. Only the request changes; MEMORY keeps `action` and `result`.
+
 Your code and your MEMORY always use ThoughtFlow roles; translation is a transport detail. Roles without a mapping pass through unchanged — if a provider rejects one, you get the provider's error rather than a silent rewrite.
 
 ---
