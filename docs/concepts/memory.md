@@ -155,6 +155,8 @@ memory.save("state.json")                # atomic JSON export (or slim=True)
 restored = MEMORY.from_json("state.json")
 
 slim_str = memory.to_json(slim=True)     # strips logs/refs & compacts var history
+record = memory.to_dict()               # same export as a dict
+restored = MEMORY.from_dict(record)
 merged = branch_a.merge(branch_b)        # stamp-deduped union + monotonic memory.revision
 
 memory.save("state.pkl")                 # atomic pickle, optionally compressed

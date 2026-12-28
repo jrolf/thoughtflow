@@ -756,6 +756,10 @@ json_string = memory.to_json()  # Returns string if no filename
 memory3 = MEMORY.from_json("state.json")
 memory4 = MEMORY.from_json(json_string)
 
+# Export as a dict when the host record already holds other fields
+record = memory.to_dict()
+memory5 = MEMORY.from_dict(record)
+
 # Export snapshot for cloud sync
 snapshot = memory.snapshot()
 # snapshot = {"id": "...", "events": {...}, "objects": {...}}
