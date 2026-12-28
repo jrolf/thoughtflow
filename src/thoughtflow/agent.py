@@ -25,6 +25,18 @@ _FENCED_JSON_RE = re.compile(
     r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$",
     re.DOTALL | re.IGNORECASE,
 )
+_LENGTH_RETRY_NOTICE = (
+    "Your previous reply was cut off at the output limit. Continue with a tool call "
+    "for large output or give a short answer; do not paste an entire file as text."
+)
+_TRUNCATED_TOOL_ERROR = (
+    "Error: the reply hit the output limit, so these arguments may be incomplete. "
+    "Call the tool again."
+)
+_FILTERED_TOOL_ERROR = (
+    "Error: the reply was blocked by a content filter, so this tool call was not run."
+)
+_CUT_OFF_REASONS = ("length", "max_tokens")
 
 
 class AGENT:
@@ -86,6 +98,7 @@ class AGENT:
         budget=None,
         checkpoint=None,
         protocol="auto",
+        max_length_retries=0,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -116,9 +129,19 @@ class AGENT:
                 (JSON tool calls parsed from ``llm.call`` text), or ``"auto"``
                 (native when the llm has ``chat``, otherwise text). Governance
                 options need the native protocol.
+            max_length_retries (int): Extra native-loop attempts after a reply
+                is cut off at the output limit. Defaults to 0, so existing runs
+                do not spend extra model calls. Tool calls from a cut-off reply
+                are never executed, even when this is 0.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
+        if (
+            not isinstance(max_length_retries, int)
+            or isinstance(max_length_retries, bool)
+            or max_length_retries < 0
+        ):
+            raise ValueError("max_length_retries must be a non-negative integer")
         self.allow = list(allow) if allow is not None else None
         self.policy = policy
         self.budget = dict(budget or {})
@@ -130,6 +153,7 @@ class AGENT:
         self.tools = tools or []
         self.system_prompt = system_prompt
         self.max_iterations = max_iterations
+        self.max_length_retries = max_length_retries
         self.on_tool_call = on_tool_call
         self.merge_augments = merge_augments
         self.iteration_count = 0
@@ -174,7 +198,7 @@ class AGENT:
         Returns:
             MEMORY: The updated memory. ``{name}_status`` records how the run
             ended: final, suspended, max_iterations, budget_exhausted, vetoed,
-            or error.
+            length, content_filter, or error.
         """
         if self._use_native():
             return self._run_native(memory, decision)
@@ -478,6 +502,37 @@ class AGENT:
 
             calls = list(message.get("tool_calls") or [])
             content = message.get("content") or ""
+            finish_reason = message.get("finish_reason")
+            if isinstance(finish_reason, str):
+                finish_reason = finish_reason.lower()
+
+            if finish_reason == "content_filter":
+                self._store_unrun_calls(memory, content, calls, _FILTERED_TOOL_ERROR)
+                if content:
+                    memory.set_var(
+                        "{}_result".format(self.name), content,
+                        desc="Partial response from agent: {}".format(self.name),
+                    )
+                status = "content_filter"
+                break
+
+            if finish_reason in _CUT_OFF_REASONS:
+                self._store_unrun_calls(memory, content, calls, _TRUNCATED_TOOL_ERROR)
+                state["length_hits"] += 1
+                if not calls:
+                    memory.set_var(
+                        "{}_result".format(self.name), content,
+                        desc="Partial response from agent: {}".format(self.name),
+                    )
+                retries_left = state["length_hits"] <= self.max_length_retries
+                if not retries_left:
+                    status = "length"
+                    break
+                memory.add_msg(
+                    "user", _LENGTH_RETRY_NOTICE, metadata={"internal": True}
+                )
+                continue
+
             if not calls:
                 memory.add_msg("assistant", content)
                 memory.set_var(
@@ -530,7 +585,8 @@ class AGENT:
         """Counters for budgets; carried over when resuming a suspended run."""
         state = {
             "model_calls": 0, "tool_calls": 0, "total_tokens": 0,
-            "prompt_tokens": 0, "completion_tokens": 0, "vetoed": 0, "error": None,
+            "prompt_tokens": 0, "completion_tokens": 0, "vetoed": 0,
+            "length_hits": 0, "error": None,
         }
         prior = memory.get_var("{}_outcome".format(self.name)) or {}
         if prior.get("status") == "suspended":
@@ -580,6 +636,31 @@ class AGENT:
             self.checkpoint(memory)
         except Exception as e:
             memory.add_log("Agent '{}' checkpoint error: {}".format(self.name, e))
+
+    def _store_unrun_calls(self, memory, content, calls, error_text):
+        """
+        Record a reply whose tool calls must not run, and answer those calls.
+
+        Used when the model was cut off or filtered. The assistant message keeps
+        its ``tool_calls`` so the transcript stays complete, and each call gets
+        an error tool result. The tools themselves are not executed.
+
+        Args:
+            memory: MEMORY for this run.
+            content (str): Assistant text from the reply.
+            calls (list): Tool calls from the reply, possibly empty.
+            error_text (str): Tool result written for each unanswered call.
+        """
+        if calls:
+            stamp = event_stamp()[:8]
+            for idx, call in enumerate(calls):
+                if not call.get("id"):
+                    call["id"] = "call_{}_{}".format(stamp, idx)
+            memory.add_msg("assistant", content, tool_calls=calls)
+            self._run_checkpoint(memory)
+            self._answer_remaining(memory, calls, error_text)
+            return
+        memory.add_msg("assistant", content)
 
     def _answer_remaining(self, memory, calls, text):
         """Give every still-unanswered call a tool message (strict providers need it)."""
@@ -736,6 +817,7 @@ def tool_loop(
     decision=None,
     name="agent",
     max_iterations=10,
+    max_length_retries=0,
 ):
     """
     Run a governed, write-ahead tool loop in one call.
@@ -743,6 +825,10 @@ def tool_loop(
     A thin helper over ``AGENT``: build an agent with the given governance
     options and run it on ``memory``. Pass ``decision={"approve": True}`` with a
     rehydrated MEMORY to resume a run that suspended for approval.
+
+    Args:
+        max_length_retries (int): Extra attempts after a cut-off reply.
+            Defaults to 0.
 
     Returns:
         MEMORY: The updated memory; read ``{name}_status`` and ``{name}_outcome``.
@@ -752,6 +838,7 @@ def tool_loop(
         tools=tools,
         system_prompt=system_prompt,
         max_iterations=max_iterations,
+        max_length_retries=max_length_retries,
         name=name,
         allow=allow,
         policy=policy,

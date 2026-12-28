@@ -622,6 +622,94 @@ def user_memory(text="Refund me"):
 
 
 class TestNativeToolLoop:
+    def test_length_retry_limit_must_be_non_negative_integer(self):
+        with pytest.raises(ValueError, match="max_length_retries"):
+            AGENT(llm=ChatScript([final_msg("ok")]), max_length_retries=-1)
+
+    def test_normal_stop_still_ends_final(self):
+        llm = ChatScript([final_msg("complete answer")])
+        memory = AGENT(llm=llm, name="plain")(user_memory())
+        assert memory.get_var("plain_status") == "final"
+        assert memory.get_var("plain_result") == "complete answer"
+        assert len(llm.requests) == 1
+
+    def test_length_without_tool_calls_keeps_partial_result_and_does_not_retry(self):
+        truncated = final_msg("partial answer")
+        truncated["finish_reason"] = "length"
+        llm = ChatScript([truncated, final_msg("complete answer")])
+        memory = AGENT(llm=llm, name="length")(user_memory())
+        assert memory.get_var("length_status") == "length"
+        assert memory.get_var("length_result") == "partial answer"
+        assert len(llm.requests) == 1
+
+    def test_max_tokens_is_treated_as_cut_off(self):
+        truncated = final_msg("partial answer")
+        truncated["finish_reason"] = "max_tokens"
+        llm = ChatScript([truncated])
+        memory = AGENT(llm=llm, name="length")(user_memory())
+        assert memory.get_var("length_status") == "length"
+        assert memory.get_var("length_result") == "partial answer"
+
+    def test_length_tool_calls_are_answered_without_running_tools(self):
+        tool, log = make_counting_tool()
+        truncated = calls_msg(("c1", "refund", {"amount": 5}))
+        truncated["finish_reason"] = "length"
+        llm = ChatScript([truncated, final_msg("done")])
+        memory = AGENT(llm=llm, tools=[tool], name="length")(user_memory())
+        assert log == []
+        tool_msg = memory.get_msgs(include=["tool"])[0]
+        assert tool_msg["tool_call_id"] == "c1"
+        assert "arguments may be incomplete" in tool_msg["content"]
+        assert memory.get_var("length_status") == "length"
+        assert len(llm.requests) == 1
+
+    def test_length_retries_continue_then_stop(self):
+        tool, log = make_counting_tool()
+        truncated = calls_msg(("c1", "refund", {"amount": 5}))
+        truncated["finish_reason"] = "length"
+        llm = ChatScript([truncated, final_msg("done")])
+        memory = AGENT(
+            llm=llm, tools=[tool], name="length", max_length_retries=1,
+        )(user_memory())
+        assert log == []
+        assert len(llm.requests) == 2
+        notice = llm.requests[1]["messages"][-1]
+        assert notice["role"] == "user"
+        assert "cut off" in notice["content"]
+        assert memory.get_var("length_status") == "final"
+        assert memory.get_var("length_result") == "done"
+
+    def test_length_retries_stop_with_length_status_and_keep_partial_text(self):
+        truncated = {
+            "content": "partial answer",
+            "tool_calls": [],
+            "finish_reason": "length",
+            "usage": None,
+        }
+        llm = ChatScript([truncated] * 4)
+        memory = AGENT(
+            llm=llm, name="length", max_length_retries=2,
+        )(user_memory())
+        assert len(llm.requests) == 3
+        assert memory.get_var("length_status") == "length"
+        assert memory.get_var("length_outcome")["length_hits"] == 3
+        assert memory.get_var("length_result") == "partial answer"
+
+    def test_content_filter_stops_without_running_tool_calls(self):
+        tool, log = make_counting_tool()
+        filtered = calls_msg(("c1", "refund", {"amount": 5}))
+        filtered["finish_reason"] = "content_filter"
+        filtered["content"] = "blocked"
+        llm = ChatScript([filtered, final_msg("should not be requested")])
+        memory = AGENT(llm=llm, tools=[tool], name="filtered")(user_memory())
+        assert log == []
+        assert len(llm.requests) == 1
+        assert memory.get_var("filtered_status") == "content_filter"
+        assistant = memory.get_msgs(include=["assistant"])[0]
+        assert assistant["tool_calls"][0]["id"] == "c1"
+        tool_msg = memory.get_msgs(include=["tool"])[0]
+        assert tool_msg["tool_call_id"] == "c1"
+
     def test_runs_tool_and_finishes_with_valid_transcript(self):
         tool, log = make_counting_tool()
         llm = ChatScript([calls_msg(("c1", "refund", {"amount": 5})), final_msg("Done")])
@@ -651,7 +739,9 @@ class TestNativeToolLoop:
             "usage": {"prompt_tokens": 10, "completion_tokens": 5},
         }
         llm = ChatScript([truncated, final_msg("Done")])
-        memory = AGENT(llm=llm, tools=[tool], name="a")(user_memory())
+        memory = AGENT(
+            llm=llm, tools=[tool], name="a", max_length_retries=1,
+        )(user_memory())
 
         assert log == []
         assert memory.get_var("a_result") == "Done"
@@ -661,7 +751,7 @@ class TestNativeToolLoop:
         assert json.loads(args) == {}
         tool_msgs = [m for m in second if m.get("role") == "tool"]
         assert tool_msgs
-        assert "invalid arguments" in tool_msgs[0]["content"]
+        assert "arguments may be incomplete" in tool_msgs[0]["content"]
 
     def test_write_ahead_and_checkpoint_order(self):
         seen = []

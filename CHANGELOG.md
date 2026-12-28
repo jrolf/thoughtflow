@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The native `AGENT` loop now honors `finish_reason`. Tool calls from a reply cut off at the output limit, or blocked by a content filter, are answered with an error and are not run. A cut-off text reply still stores its partial text in `{name}_result`, and the status is `length` rather than `final`. Extra continuation attempts happen only when `max_length_retries` is greater than 0; the default is 0, so existing runs do not spend extra model calls. The text protocol is unchanged (issue #103).
+
 ## [0.3.3] - 2026-12-27
 
 ### Added
