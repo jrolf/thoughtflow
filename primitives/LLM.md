@@ -28,7 +28,10 @@ Record/replay exchange keys use messages with cache markers stripped — semanti
 | `request_timeout` | Socket timeout in seconds (default 120; pass `None` for no timeout) |
 | `on_usage` | Optional callback `fn(record)` after successful calls with usage |
 | `record` | Optional MEMORY to record exchanges into |
+| `default_params` | Dict of defaults merged first; explicit keywords win on conflict |
 | `**kwargs` | Default model + transport params (see buckets below) |
+
+`timeout`, `api_key`, `max_retries`, and `retries` raise `ValueError` at construction. Use `request_timeout` and `key`. LLM has no retry option.
 
 ### Param buckets
 

@@ -24,6 +24,16 @@ LLM_RESERVED_KEYS = frozenset({
     "allow_reasoning_fallback",
 })
 
+# Names that look like client options but are not LLM constructor arguments.
+# A string value is the option the caller probably meant. None means LLM has
+# no such option, so the error should say that instead of suggesting a rename.
+LLM_MISNAMED_OPTIONS = {
+    "timeout": "request_timeout",
+    "api_key": "key",
+    "max_retries": None,
+    "retries": None,
+}
+
 # OpenAI-compatible services pass wire params through unchanged.
 OPENAI_COMPAT_SERVICES = frozenset({
     "openai",

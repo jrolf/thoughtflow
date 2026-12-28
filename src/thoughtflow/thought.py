@@ -145,7 +145,7 @@ class THOUGHT:
     Example usage:
         # Basic LLM call with result storage
         mem = MEMORY()
-        llm = LLM(model="openai:gpt-4o-mini", api_key="...")
+        llm = LLM("openai:gpt-4o-mini", key="...")
         thought = THOUGHT(
             name="summarize",
             llm=llm,
