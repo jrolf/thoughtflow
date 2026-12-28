@@ -119,6 +119,10 @@ class PlanActAgent(AGENT):
         Returns:
             MEMORY: Updated memory with execution results.
         """
+        if self._loop_options:
+            raise ValueError(
+                "{} need native tool calls".format(self._option_names())
+            )
         self.execution_log = []
 
         task = self._extract_task(memory)

@@ -111,6 +111,9 @@ class AGENT:
         protocol="auto",
         max_length_retries=None,
         max_result_chars=None,
+        params=None,
+        on_event=None,
+        cancel=None,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -151,6 +154,12 @@ class AGENT:
             max_result_chars (int, optional): Default cap on tool result text
                 for tools that do not set their own. ``None`` leaves results
                 unchanged.
+            params (dict, optional): Passed to every ``llm.chat`` call. ``None``
+                sends no extra params.
+            on_event (callable, optional): Receives stream events. Setting it
+                makes the loop stream. ``None`` does not stream.
+            cancel (threading.Event, optional): Set it to end the run with
+                status ``cancelled``. Clear it before reusing the agent.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
@@ -183,6 +192,15 @@ class AGENT:
         self.merge_augments = merge_augments
         self.iteration_count = 0
         self._tool_map = {t.name: t for t in self.tools}
+        # Only the options the caller set. Public names are left alone so a
+        # subclass that already uses self.params or self.cancel keeps working.
+        self._loop_options = {}
+        if params is not None:
+            self._loop_options["params"] = params
+        if on_event is not None:
+            self._loop_options["on_event"] = on_event
+        if cancel is not None:
+            self._loop_options["cancel"] = cancel
 
     def _governed(self):
         """True when any governance option needs the native protocol."""
@@ -190,11 +208,23 @@ class AGENT:
             self.allow is not None or self.policy or self.budget or self.checkpoint
         )
 
+    def _option_names(self):
+        """Return the loop option names the caller set, in a stable order."""
+        return ", ".join(sorted(self._loop_options))
+
+    def _needs_native(self):
+        """True when governance or a loop option needs native tool calls."""
+        return self._governed() or bool(self._loop_options)
+
     def _use_native(self):
         """Resolve ``protocol`` to a boolean for this run."""
         if self.protocol == "native":
             return True
         if self.protocol == "text":
+            if self._loop_options:
+                raise ValueError(
+                    "{} need native tool calls".format(self._option_names())
+                )
             return False
         # A client may answer for itself; only a real True or False counts
         supports = getattr(self.llm, "supports_chat", None)
@@ -207,10 +237,16 @@ class AGENT:
             if service is None or service in CHAT_SERVICES:
                 return True
             # These have chat() too, but auto keeps them on the text protocol
-            # as before, unless governance needs native calls
+            # as before, unless governance or a loop option needs native calls
             native = isinstance(self.llm, LLM) and service in ("anthropic", "gemini")
-            if native and self._governed():
+            if native and self._needs_native():
                 return True
+        if self._loop_options and not self._governed():
+            raise ValueError(
+                "{} need native tool calls, but this llm has no usable chat()".format(
+                    self._option_names()
+                )
+            )
         if self._governed():
             raise ValueError(
                 "allow/policy/budget/checkpoint need native tool calls, but this llm has no "
@@ -218,7 +254,42 @@ class AGENT:
                 "services). "
                 "Use one of those or drop the governance options."
             )
+        if self._loop_options:
+            raise ValueError(
+                "{} need native tool calls, but this llm has no usable chat()".format(
+                    self._option_names()
+                )
+            )
         return False
+
+    def _cancel_set(self):
+        """True when the caller set a cancel event and that event is set."""
+        cancel = self._loop_options.get("cancel")
+        return cancel is not None and cancel.is_set()
+
+    def _chat_kwargs(self, tools):
+        """
+        Build the keywords for one ``llm.chat`` call.
+
+        ``tools`` is always passed. ``params``, ``cancel``, and ``on_event``
+        are passed only when the caller set them, so a client with the old
+        signature still works.
+        """
+        kwargs = {"tools": tools}
+        if "params" in self._loop_options:
+            kwargs["params"] = dict(self._loop_options["params"])
+        if "cancel" in self._loop_options:
+            kwargs["cancel"] = self._loop_options["cancel"]
+        if "on_event" in self._loop_options:
+            kwargs["on_event"] = self._loop_options["on_event"]
+        return kwargs
+
+    def _tool_context(self, call_id, memory):
+        """Context passed to a tool. ``cancel`` is included only when set."""
+        context = {"call_id": call_id, "memory": memory, "agent": self}
+        if "cancel" in self._loop_options:
+            context["cancel"] = self._loop_options["cancel"]
+        return context
 
     def __call__(self, memory, decision=None):
         """
@@ -232,7 +303,7 @@ class AGENT:
         Returns:
             MEMORY: The updated memory. ``{name}_status`` records how the run
             ended: final, suspended, max_iterations, budget_exhausted, vetoed,
-            length, content_filter, or error.
+            length, content_filter, cancelled, or error.
         """
         if self._use_native():
             return self._run_native(memory, decision)
@@ -519,6 +590,9 @@ class AGENT:
 
         iterations = 0
         while status is None:
+            if self._cancel_set():
+                status = "cancelled"
+                break
             if iterations >= self.max_iterations:
                 status = "max_iterations"
                 memory.add_log("Agent '{}' reached max iterations ({}).".format(
@@ -534,8 +608,11 @@ class AGENT:
             messages = self._native_messages(memory)
             tools = [t.to_schema() for t in self.tools] or None
             try:
-                message = self.llm.chat(messages, tools=tools)
+                message = self.llm.chat(messages, **self._chat_kwargs(tools))
             except Exception as e:
+                if self._cancel_set():
+                    status = "cancelled"
+                    break
                 memory.add_log("Agent '{}' model error: {}".format(self.name, e))
                 state["error"] = str(e)
                 status = "error"
@@ -552,6 +629,14 @@ class AGENT:
             else:
                 finish_reason = None
             state["finish_reason"] = finish_reason
+
+            # An aborted reply is a cancel only when the caller asked to cancel.
+            # A complete reply that arrives as cancel is set is handled normally.
+            if self._cancel_set() and finish_reason == "aborted":
+                if content:
+                    memory.add_msg("assistant", content)
+                status = "cancelled"
+                break
 
             # Acting on the reason is opt-in; without max_length_retries the
             # reply is handled by what it contains, whatever stopped it
@@ -1007,6 +1092,9 @@ class AGENT:
         ``None`` means every call was answered and the model should run again.
         """
         for idx, raw in enumerate(calls):
+            if self._cancel_set():
+                self._answer_remaining(memory, calls[idx:], "Error: run cancelled.")
+                return "cancelled"
             call = self._read_call(raw)
             verdict = self._gate_call(memory, call, decision, state)
             action = verdict["action"]
@@ -1036,7 +1124,7 @@ class AGENT:
             result = self._execute_tool(
                 call["name"],
                 call["arguments"],
-                context={"call_id": call["id"], "memory": memory, "agent": self},
+                context=self._tool_context(call["id"], memory),
             )
             state["tool_calls"] += 1
             outcome = self._as_outcome(result)
@@ -1087,6 +1175,7 @@ def tool_loop(
     name="agent",
     max_iterations=10,
     max_length_retries=None,
+    **options,
 ):
     """
     Run a governed, write-ahead tool loop in one call.
@@ -1099,6 +1188,7 @@ def tool_loop(
         max_length_retries (int, optional): Extra attempts after a cut-off
             reply. ``None`` (default) leaves finish reasons unhandled; see
             ``AGENT``.
+        **options: Other ``AGENT`` options, such as ``on_event`` or ``cancel``.
 
     Returns:
         MEMORY: The updated memory; read ``{name}_status`` and ``{name}_outcome``.
@@ -1115,5 +1205,6 @@ def tool_loop(
         budget=budget,
         checkpoint=checkpoint,
         protocol="native",
+        **options,
     )
     return agent(memory, decision=decision)

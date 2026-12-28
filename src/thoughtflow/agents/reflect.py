@@ -97,6 +97,8 @@ class ReflectAgent(AGENT):
 
         if hasattr(memory, "is_suspended") and memory.is_suspended():
             return memory
+        if memory.get_var("{}_status".format(self.name)) == "cancelled":
+            return memory
 
         task = self._task_text(memory)
 

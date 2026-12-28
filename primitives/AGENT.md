@@ -34,6 +34,9 @@ Tool interactions are stored in memory using "action" (the tool request) and "re
 | on_tool_call | Callable(tool_name, arguments) called before each execution; return False to block | None |
 | merge_augments | Fold augmenting memory events into user messages for LLM calls only | False |
 | max_result_chars | Default cap on tool result text for tools that set none | None (off) |
+| params | Dict passed to every `llm.chat` call | None (off) |
+| on_event | Callback for stream events; setting it streams the call | None (off) |
+| cancel | `threading.Event` that ends the run as `cancelled` | None (off) |
 
 ## Native tool calls, governance, and resume
 

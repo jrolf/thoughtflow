@@ -76,6 +76,14 @@ When the `LLM` does not support `LLM.chat()`, `AGENT` automatically runs the tex
 
 ---
 
+## Streaming and cancel
+
+```python
+agent = AGENT(llm=llm, tools=tools, on_event=show)
+```
+
+`params={...}` is sent with every `llm.chat` call. `cancel=event` ends the run with status `cancelled` when the event is set. Clear the event before reusing the agent. An exception raised by `on_event` ends the run with status `error`. These options need native tool calls. `protocol="text"`, `ReactAgent`, and `PlanActAgent` raise `ValueError` if you pass them.
+
 ## Capped tool results
 
 `AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.

@@ -168,6 +168,10 @@ Available tools: {tool_list}
         Returns:
             MEMORY: Updated memory with the agent's reasoning and response.
         """
+        if self._loop_options:
+            raise ValueError(
+                "{} need native tool calls".format(self._option_names())
+            )
         self.iteration_count = 0
 
         for _ in range(self.max_iterations):
