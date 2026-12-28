@@ -675,6 +675,22 @@ class TestNativeToolLoop:
         assert "invalid arguments" in answers["c3"]
         assert log == []
 
+    def test_truncated_call_is_resent_as_valid_json_and_model_retries(self):
+        """Issue #84: a cut-off tool call must not poison the next request."""
+        tool, log = make_counting_tool()
+        cut = calls_msg(("c1", "refund", {}))
+        cut["tool_calls"][0]["raw_arguments"] = '{"amount": 5, "note": "abc'
+        cut["tool_calls"][0]["arguments_error"] = "Arguments are not valid JSON"
+        llm = ChatScript([cut, calls_msg(("c2", "refund", {"amount": 5})), final_msg("Done")])
+        memory = AGENT(llm=llm, tools=[tool], name="t")(user_memory())
+
+        retry = llm.requests[1]["messages"]
+        assert retry[-2]["tool_calls"][0]["function"]["arguments"] == "{}"
+        assert retry[-1]["tool_call_id"] == "c1"
+        assert "invalid arguments" in retry[-1]["content"]
+        assert log == [5]
+        assert memory.get_var("t_status") == "final"
+
     def test_max_iterations_status(self):
         tool, _ = make_counting_tool()
         # Id-less calls get fresh ids each turn, so the loop keeps asking for tools.

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A tool call cut off at the output limit no longer breaks the next request. `MEMORY.get_llm_msgs(format="openai")` and `prepare_context(format="openai")` now send `function.arguments` as a valid JSON object for every stored call, falling back to the parsed `arguments` (usually `{}`) when the raw text does not parse. Stored MEMORY keeps `raw_arguments` and `arguments_error` (issue #84).
+
 ## [0.3.2] - 2026-12-27
 
 Thanks to Cortland (@cmgoffena13), whose pull requests and reports shaped most of this release.

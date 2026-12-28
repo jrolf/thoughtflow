@@ -525,6 +525,50 @@ class TestLlmViewAugments:
 # ============================================================================
 
 
+class TestWireToolCallArguments:
+    """Issue #84: the OpenAI projection always carries JSON-object arguments."""
+
+    TRUNCATED = '{"path": "a.py", "content": "def f('
+
+    @staticmethod
+    def _memory(call):
+        memory = MEMORY()
+        memory.add_msg('user', 'go')
+        memory.add_msg('assistant', '', tool_calls=[call])
+        memory.add_msg('tool', 'Error: invalid arguments', tool_call_id='c1', name='write')
+        return memory
+
+    @pytest.mark.parametrize('call, expected', [
+        # Valid raw text is sent byte for byte, odd spacing included.
+        ({'name': 'write', 'arguments': {'a': 1}, 'raw_arguments': '{ "a":1 }'}, '{ "a":1 }'),
+        # Unusable raw text falls back to the parsed arguments.
+        ({'name': 'write', 'arguments': {}, 'raw_arguments': TRUNCATED}, '{}'),
+        ({'name': 'write', 'arguments': {'a': 1}, 'raw_arguments': TRUNCATED}, '{"a": 1}'),
+        ({'name': 'write', 'arguments': {}, 'raw_arguments': '[1, 2]'}, '{}'),
+        ({'name': 'write', 'arguments': {}, 'raw_arguments': ''}, '{}'),
+        ({'name': 'write', 'arguments': TRUNCATED}, '{}'),
+        # Wire-format calls, as in a hand-built or imported transcript.
+        ({'function': {'name': 'write', 'arguments': '{ "a":1 }'}}, '{ "a":1 }'),
+        ({'function': {'name': 'write', 'arguments': {'a': 1}}}, '{"a": 1}'),
+        ({'function': {'name': 'write', 'arguments': TRUNCATED}}, '{}'),
+    ])
+    def test_arguments_are_a_json_object(self, call, expected):
+        memory = self._memory(dict(call, id='c1'))
+        for msgs in (memory.get_llm_msgs(format='openai'), memory.prepare_context(format='openai')):
+            wire = next(m for m in msgs if m.get('tool_calls'))
+            assert wire['tool_calls'][0]['function']['arguments'] == expected
+
+    def test_stored_event_keeps_the_raw_text(self):
+        memory = self._memory({
+            'id': 'c1', 'name': 'write', 'arguments': {},
+            'raw_arguments': self.TRUNCATED, 'arguments_error': 'Arguments are not valid JSON',
+        })
+        memory.get_llm_msgs(format='openai')
+        stored = memory.get_msgs(include=['assistant'])[0]['tool_calls'][0]
+        assert stored['raw_arguments'] == self.TRUNCATED
+        assert stored['arguments_error'] == 'Arguments are not valid JSON'
+
+
 class TestLogOperations:
     """
     Tests for log-related MEMORY operations.

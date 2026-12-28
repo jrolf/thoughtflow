@@ -470,30 +470,42 @@ class MEMORY:
         return normalized
 
     @staticmethod
-    def _wire_tool_call(tc, idx=0):
+    def _wire_arguments(*candidates):
+        """
+        Return the first candidate usable as wire arguments, or ``"{}"``.
+
+        Strict providers reject a whole request when any past tool call carries
+        arguments that are not a JSON object, for example text cut off at the
+        output limit. A valid JSON string is returned unchanged.
+        """
+        for args in candidates:
+            if isinstance(args, dict):
+                return json.dumps(args)
+            if isinstance(args, str):
+                try:
+                    if isinstance(json.loads(args), dict):
+                        return args
+                except ValueError:
+                    pass
+        return "{}"
+
+    @classmethod
+    def _wire_tool_call(cls, tc, idx=0):
         """Convert a stored tool_call dict into OpenAI wire format."""
         if "function" in tc and isinstance(tc["function"], dict):
             fn = dict(tc["function"])
-            args = fn.get("arguments", "")
-            if not isinstance(args, str):
-                fn["arguments"] = json.dumps(args)
+            fn["arguments"] = cls._wire_arguments(fn.get("arguments"))
             return {
                 "id": tc.get("id") or "call_{}".format(idx),
                 "type": tc.get("type") or "function",
                 "function": fn,
             }
-        raw_args = tc.get("raw_arguments")
-        if raw_args is not None and isinstance(raw_args, str):
-            args_str = raw_args
-        else:
-            args_val = tc.get("arguments", {})
-            args_str = args_val if isinstance(args_val, str) else json.dumps(args_val)
         return {
             "id": tc.get("id") or "call_{}".format(idx),
             "type": "function",
             "function": {
                 "name": tc.get("name", ""),
-                "arguments": args_str,
+                "arguments": cls._wire_arguments(tc.get("raw_arguments"), tc.get("arguments")),
             },
         }
 
