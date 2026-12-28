@@ -30,6 +30,8 @@ The contract is: memory flows through primitives — `memory = primitive(memory)
 
 **Key methods:** `add_msg`, `add_augment`, `add_log`, `add_ref`, `emit`, `get_emits`, `add_exchange`, `set_var`, `upsert`, `del_var`, `get_var`, `get_var_meta`, `get_var_meta_history`, `find_vars`, `get_events`, `get_msgs`, `get_llm_msgs`, `compact`, `suspend`, `resolve_suspension`, `is_suspended`, `get_suspension`, `get_exchanges`, `last_user_msg`, `last_asst_msg`, `last_result_msg`, `prepare_context`, `scope`, `merge`, `save`, `load`, `to_json`, `from_json`, `to_dict`, `from_dict`, `copy`, `from_events` (plus monotonic `memory.revision`).
 
+`to_json` and `to_dict` take an optional `redact=fn` that receives a copy of each message event and returns what to export. The live memory is not changed.
+
 ## Scoped Perspectives (`memory.scope`)
 
 Multi-party debates, sealed-bid negotiations, and parallel branches often share one event-sourced `MEMORY` while requiring epistemic isolation between actors. `memory.scope(actor, read_rooms=None, write_room=None, public_keys=(), export_keys=())` returns a zero-copy view over `memory`:

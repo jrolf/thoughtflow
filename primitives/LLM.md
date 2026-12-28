@@ -39,6 +39,8 @@ Resilience options, all `None` by default, and with `None` none of the machinery
 
 Accounting options, all `None` by default: `prices` (per million tokens: `input`, `output`, optional `cache_read` and `cache_write`), `ledger` (a shared `UsageLedger` with `add`, `snapshot`, `reset`), and `calibrator` (a `TokenCalibrator`). `standard_usage(record)` gives one usage shape for every provider. `estimate_tokens(messages, tools=None, ratio=4.0)` is the tokenizer-free estimate.
 
+Wire options, both `None` by default: `profile` (per-model facts: `max_tokens_field`, `thinking_format`, `thinking_key`, `thinking_level_map`, `sampling`, `context_window`, `max_output_tokens`; unknown keys raise `ValueError`) and `redact` (a function of one message dict, applied to a copy before sending and recording). `chat(..., cache="auto")` marks the stable prefix for providers with explicit cache markers. See `docs/concepts/llm.md`.
+
 ### Param buckets
 
 | Bucket | Examples | `default_params`? | On wire? |

@@ -250,6 +250,19 @@ def build_chat_payload(model, messages, tools, wire_params, stream):
     return payload
 
 
+def drop_private_keys(message):
+    """
+    Return ``message`` without keys that start with ``_``.
+
+    A ready-made ``redact=`` hook for loops that keep bookkeeping on messages.
+
+    Example:
+        >>> drop_private_keys({"role": "user", "content": "hi", "_step": 3})
+        {'role': 'user', 'content': 'hi'}
+    """
+    return {key: value for key, value in message.items() if not str(key).startswith("_")}
+
+
 def shutdown_connection(connection):
     """
     Shut the socket down so a thread blocked in recv wakes up, then close.

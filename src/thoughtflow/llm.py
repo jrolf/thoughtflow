@@ -39,6 +39,11 @@ from thoughtflow.llm_params import (
     standard_usage,
     check_prices,
     price_usage,
+    THINKING_REQUEST_KEY,
+    anthropic_thinking_fields,
+    apply_profile,
+    check_profile,
+    gemini_thinking_config,
     normalize_reasoning_params,
     ollama_native_think,
     build_gemini_generation_config,
@@ -48,6 +53,7 @@ from thoughtflow.llm_cache import (
     apply_cache_markers,
     strip_cache_markers,
     format_anthropic_system,
+    mark_for_cache,
 )
 from thoughtflow.llm_chat import (
     CHAT_SERVICES,
@@ -292,6 +298,10 @@ class LLM:
                 ``ledger`` (a ``UsageLedger`` shared across clients), and
                 ``calibrator`` (a ``TokenCalibrator`` to train).
 
+                Wire options, off by default: ``profile`` (a dict of per-model
+                facts, see ``check_profile``) and ``redact`` (a function given
+                a copy of each outgoing message that returns what to send).
+
                 Transport options, kept out of the JSON body: ``base_url``
                 (``openai``, ``openrouter``, and ``groq``), ``extra_headers``,
                 ``referer``, ``title``, ``ollama_url``.
@@ -364,6 +374,8 @@ class LLM:
         self.calibrator = kwargs.pop('calibrator', None)
         if self.prices:
             self._usage["unpriced_calls"] = 0
+        self.profile = check_profile(kwargs.pop('profile', None))
+        self.redact = kwargs.pop('redact', None)
 
         # Catch a short list of misspellings. Validating every model parameter
         # would break whenever a provider adds a new one.
@@ -457,6 +469,22 @@ class LLM:
             self.calibrator.observe(self.model, chars, standard_usage(record)["prompt_tokens"])
         if self.on_usage and callable(self.on_usage):
             self.on_usage(record)
+
+    def _redacted(self, messages):
+        """
+        Run the ``redact`` hook over outgoing messages.
+
+        The hook gets copies, so the caller's transcript is never changed.
+        Returns ``messages`` itself when there is no hook.
+        """
+        if self.redact is None:
+            return messages
+        cleaned = []
+        for message in messages:
+            if not isinstance(message, dict):
+                message = {"role": "user", "content": str(message)}
+            cleaned.append(self.redact(copy.deepcopy(message)))
+        return cleaned
 
     def _note_prompt_size(self, messages, tools=None):
         """Remember how much text this thread is sending, for the calibrator."""
@@ -953,10 +981,12 @@ class LLM:
             list[str]: Response strings (one per choice) when stream=False.
             generator: Yields string chunks when stream=True.
         """
+        msg_list = self._redacted(msg_list)
         merged = merge_call_params(self.default_params, params)
         self.last_params = dict(merged)
         allow_reasoning = merged.pop("allow_reasoning_fallback", self.allow_reasoning_fallback)
         wire_params, transport = split_call_params(merged)
+        apply_profile(wire_params, self.service, self.profile)
         normalize_reasoning_params(wire_params, self.service)
         self.last_finish_reason = None
 
@@ -1132,7 +1162,7 @@ class LLM:
     # ------------------------------------------------------------------
 
     def chat(self, messages, tools=None, params=None, stream=False, cancel=None,
-             on_event=None):
+             on_event=None, cache=None):
         """
         Structured chat completion: native tool calls, separate reasoning, usage.
 
@@ -1156,6 +1186,10 @@ class LLM:
             on_event (callable, optional): Called with each stream event while
                 the call streams; ``chat`` then returns the final message dict.
                 An exception from it closes the connection and propagates.
+            cache (str, optional): ``"auto"`` marks the system prompt, tools,
+                and newest message for provider prompt caching where the
+                provider uses explicit markers. Messages marked ``cache=True``
+                are honored either way.
 
         Returns:
             dict or generator: The message dict (``stream=False``) or the event
@@ -1175,9 +1209,12 @@ class LLM:
                 "LLM.chat supports the openai, openrouter, groq and ollama services, "
                 "not '{}'.".format(self.service)
             )
+        messages = self._redacted(messages)
+        messages = mark_for_cache(messages, self.service, cache)
         merged = merge_call_params(self.default_params, params or {})
         self.last_params = dict(merged)
         wire_params, transport = split_call_params(merged)
+        apply_profile(wire_params, self.service, self.profile)
         normalize_reasoning_params(wire_params, self.service)
 
         key = request = None
@@ -1192,7 +1229,15 @@ class LLM:
 
         def send():
             """Build the body from the current parameters and send it once."""
-            payload = build_chat_payload(self.model, messages, tools, wire_params, streaming)
+            # Only marked messages are rewritten; the rest go through untouched
+            outgoing = messages
+            if any(m.get("cache") for m in messages if isinstance(m, dict)):
+                outgoing = [
+                    apply_cache_markers([m], self.service)[0]
+                    if isinstance(m, dict) and m.get("cache") else m
+                    for m in messages
+                ]
+            payload = build_chat_payload(self.model, outgoing, tools, wire_params, streaming)
             body = json.dumps(payload).encode("utf-8")
             watch = new_watch(self.deadline_s, deadline, self.stall_s if streaming else None)
             if streaming:
@@ -1257,8 +1302,15 @@ class LLM:
                 close()
         return message
 
-    def _chat_signature(self, messages, tools, merged):
-        """Canonical (key, request) pair for a structured chat exchange."""
+    def _chat_signature(self, messages, tools, merged, strip=True):
+        """
+        Canonical (key, request) pair for a structured chat exchange.
+
+        Cache markers are left out, so turning caching on does not change the
+        key. ``strip=False`` gives the key that 0.3.3 and earlier recorded.
+        """
+        if strip:
+            messages = strip_cache_markers(messages)
         clean_params = {k: v for k, v in merged.items() if k not in TRANSPORT_PARAM_KEYS}
         request = {"chat": True, "messages": messages, "tools": tools, "params": clean_params}
         return exchange_key(self.service, self.model, request), request
@@ -1480,18 +1532,23 @@ class LLM:
 
         output_schema = params.pop('_output_schema', None)
         params.pop('_allow_reasoning_fallback', None)
+        thinking = params.pop(THINKING_REQUEST_KEY, None)
         system_parts, system_messages, messages = self._split_system_messages(msg_list)
         messages = apply_cache_markers(messages, "anthropic")
 
         anthropic_params = pick_anthropic_wire_params(params)
         payload = {
             "model": self.model,
-            "max_tokens": anthropic_params.get("max_tokens", 1024),
+            # Thinking counts against the cap, so it needs a larger default
+            "max_tokens": anthropic_params.get("max_tokens", 8192 if thinking else 1024),
             "messages": messages,
         }
         for key in ("temperature", "top_p", "top_k", "stop_sequences"):
-            if key in anthropic_params:
+            # Anthropic rejects sampling settings while thinking
+            if key in anthropic_params and (key == "stop_sequences" or not thinking):
                 payload[key] = anthropic_params[key]
+        if thinking:
+            payload.update(anthropic_thinking_fields(thinking, payload["max_tokens"]))
 
         system_value = format_anthropic_system(system_parts, system_messages)
         if system_value is not None:
@@ -1508,6 +1565,9 @@ class LLM:
                 "input_schema": output_schema,
             }]
             payload["tool_choice"] = {"type": "tool", "name": schema_name}
+            if thinking:
+                # A forced tool is not allowed together with thinking
+                payload["tool_choice"] = {"type": "auto"}
 
         data = json.dumps(payload).encode("utf-8")
         headers = {
@@ -1526,9 +1586,20 @@ class LLM:
                     choices.append(json.dumps(block.get("input", {})))
                 elif block.get("type") == "text":
                     choices.append(block.get("text", ""))
+            if thinking:
+                # With an unforced tool the model may talk first; keep the answer
+                used = [
+                    json.dumps(block.get("input", {}))
+                    for block in res.get("content", []) if block.get("type") == "tool_use"
+                ]
+                choices = used or choices
             return choices or [""]
 
-        choices = [c.get("text", "") for c in res.get("content", [])]
+        blocks = res.get("content", [])
+        if thinking:
+            # A thinking block would otherwise be an empty first choice
+            blocks = [block for block in blocks if block.get("type") == "text"]
+        choices = [c.get("text", "") for c in blocks]
         return choices
 
     def _call_gemini(self, msg_list, params, transport=None):
@@ -1539,6 +1610,7 @@ class LLM:
         call_params = dict(params)
         call_params.pop('_output_schema', None)
         call_params.pop('_allow_reasoning_fallback', None)
+        thinking = call_params.pop(THINKING_REQUEST_KEY, None)
         url = "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}".format(self.model, self.api_key)
         gemini_msgs = []
         for m in self._prepare_messages_for_provider(msg_list):
@@ -1547,6 +1619,8 @@ class LLM:
                 "parts": [{"text": str(m["content"])}] if isinstance(m["content"], str) else m["content"]
             })
         generation_config = build_gemini_generation_config(call_params)
+        if thinking:
+            generation_config["thinkingConfig"] = gemini_thinking_config(thinking)
         payload = {"contents": gemini_msgs}
         if generation_config:
             payload["generationConfig"] = generation_config
@@ -1563,6 +1637,8 @@ class LLM:
         choices = []
         for cand in candidates:
             parts = cand.get("content", {}).get("parts", [])
+            if thinking:
+                parts = [p for p in parts if not p.get("thought")]
             text = "".join([p.get("text", "") for p in parts])
             choices.append(text)
         return choices
@@ -2116,6 +2192,7 @@ class ReplayLLM(LLM):
         transport keys, output_schema, service, model) — exactly the key
         used at record time.
         """
+        msg_list = self._redacted(msg_list)
         merged = merge_call_params(self.default_params, params)
         self.last_params = dict(merged)
 
@@ -2159,7 +2236,7 @@ class ReplayLLM(LLM):
         return choices
 
     def chat(self, messages, tools=None, params=None, stream=False, cancel=None,
-             on_event=None):
+             on_event=None, cache=None):
         """
         Serve a recorded structured chat exchange (see ``LLM.chat``).
 
@@ -2167,9 +2244,15 @@ class ReplayLLM(LLM):
         the recorded message is replayed as the events a live stream produces,
         so streaming consumers run unchanged against recordings.
         """
+        messages = self._redacted(messages)
         merged = merge_call_params(self.default_params, params or {})
         self.last_params = dict(merged)
         key, _request = self._chat_signature(messages, tools, merged)
+        if key not in self._responses:
+            # Recordings made by 0.3.3 and earlier kept cache markers in the key
+            old_key, _old = self._chat_signature(messages, tools, merged, strip=False)
+            if old_key in self._responses:
+                key = old_key
         recorded = self._responses.get(key)
         if recorded is None:
             self.misses.append({
@@ -2186,6 +2269,8 @@ class ReplayLLM(LLM):
                 )
             # Passed on only when set, since custom clients may not take it
             extra = {} if on_event is None else {"on_event": on_event}
+            if cache is not None:
+                extra["cache"] = cache
             return self.on_miss.chat(
                 messages, tools=tools, params=params, stream=stream, cancel=cancel, **extra)
         idx = min(self._cursor[key], len(recorded) - 1)
