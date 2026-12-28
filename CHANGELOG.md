@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-28
+
+The provider and request layer. Every new feature is off by default, and two default changes made in 0.3.3 are reversed, so code written for 0.3.2 or 0.3.3 keeps working.
+
 ### Added
 - `AGENT(max_length_retries=...)` and `tool_loop(max_length_retries=...)` turn on finish-reason handling in the native loop. With any integer, 0 included, tool calls from a reply cut off at the output limit, or blocked by a content filter, are answered with an error and are not run; a cut-off text reply keeps its partial text in `{name}_result` with status `length`; and the model is asked again up to that many times. Without it the loop behaves as in 0.3.3 (issue #103).
 - `LLM(raise_errors=True)` makes `call()` raise a `ChatError`, also exported as `LLMError`, in place of returning an empty result. Off by default (issue #88).
@@ -33,6 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - `LLM(timeout=..., api_key=..., max_retries=..., retries=...)` warn with `UserWarning` in place of raising `ValueError`, so code written before 0.3.3 runs again. `api_key` is discarded so it never reaches a request body (reverses a 0.3.3 change, issue #87).
 - Stdio MCP servers wait without a limit unless `timeout` is given, as before 0.3.3. HTTP keeps its 60 second default, and stderr is still drained (reverses a 0.3.3 change, issue #86).
+- The names `raise_errors`, `retry`, `deadline_s`, `stall_s`, `on_rejected_param`, `prices`, `ledger`, `calibrator`, `profile`, `redact`, `dialect`, and `api` are now `LLM` options. They are not sent to the provider as request parameters.
+- `LLM.chat()` no longer passes a message's `cache` key through to the provider.
+- `MCP` over HTTP sends two handshake requests before the first call.
 
 ### Fixed
 - `EMBED` honors `base_url` on `groq` and `openrouter` (issue #153).
@@ -356,7 +363,8 @@ grown from MEMORY itself, with zero new concepts.
 ---
 
 <!-- Release links -->
-[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/jrolf/thoughtflow/compare/v0.3.4...HEAD
+[0.3.4]: https://github.com/jrolf/thoughtflow/compare/v0.3.3...v0.3.4
 [0.3.3]: https://github.com/jrolf/thoughtflow/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/jrolf/thoughtflow/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/jrolf/thoughtflow/compare/v0.3.0...v0.3.1
