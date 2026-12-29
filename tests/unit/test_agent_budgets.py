@@ -53,6 +53,27 @@ def test_warn_at_must_be_between_zero_and_one():
     AGENT(llm=None, budget={"not_a_limit": 3})
 
 
+def test_max_seconds_and_max_cost_must_be_positive_numbers():
+    """The new budget keys reject True, zero, negatives, and non-numbers."""
+    with pytest.raises(ValueError, match="max_seconds"):
+        AGENT(llm=None, budget={"max_seconds": True})
+    with pytest.raises(ValueError, match="max_seconds"):
+        AGENT(llm=None, budget={"max_seconds": 0})
+    with pytest.raises(ValueError, match="max_seconds"):
+        AGENT(llm=None, budget={"max_seconds": -1})
+    with pytest.raises(ValueError, match="max_seconds"):
+        AGENT(llm=None, budget={"max_seconds": "soon"})
+    with pytest.raises(ValueError, match="max_cost"):
+        AGENT(llm=None, budget={"max_cost": True})
+    with pytest.raises(ValueError, match="max_cost"):
+        AGENT(llm=None, budget={"max_cost": 0})
+    with pytest.raises(ValueError, match="max_cost"):
+        AGENT(llm=None, budget={"max_cost": -0.5})
+    with pytest.raises(ValueError, match="max_cost"):
+        AGENT(llm=None, budget={"max_cost": "x"})
+    AGENT(llm=None, budget={"max_seconds": 1.5, "max_cost": 2})
+
+
 def test_max_seconds_stops_and_names_the_budget(monkeypatch):
     """Active time past max_seconds stops the run and names the limit."""
     clock = Clock()

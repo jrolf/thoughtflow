@@ -152,6 +152,57 @@ def test_timeout_returns_the_existing_error_shape():
     assert_valid_transcript(memory)
 
 
+def test_direct_tool_call_honors_timeout():
+    """A direct TOOL call stops waiting when timeout_s is set."""
+    def slow():
+        """Sleep longer than the timeout."""
+        time.sleep(0.4)
+        return "late"
+
+    tool = TOOL("slow", "Slow", {}, slow, timeout_s=0.05)
+    with pytest.raises(TimeoutError, match="timed out after 0.05 seconds"):
+        tool({})
+
+
+def test_timed_out_recording_ignores_a_late_success():
+    """A timeout records one failure, even if the function later returns."""
+    record = MEMORY()
+
+    def slow():
+        """Sleep longer than the timeout, then return a late success."""
+        time.sleep(0.4)
+        return "late"
+
+    tool = TOOL("slow", "Slow", {}, slow, timeout_s=0.05)
+    tool.record(record)
+    llm = StrictChat([calls_msg(("c1", "slow", {})), final_msg("ok")])
+    memory = AGENT(llm=llm, tools=[tool], name="agent")(user_memory())
+
+    text = memory.get_msgs(include=["tool"])[0]["content"]
+    assert "timed out after 0.05 seconds" in text
+    time.sleep(0.5)
+
+    exchanges = record.get_exchanges(kind="tool")
+    assert len(exchanges) == 1
+    payload = exchanges[0]["response"][0]
+    assert payload["ok"] is False
+    assert payload["error_type"] == "TimeoutError"
+    assert tool.last_result is None
+    assert isinstance(tool.last_error, TimeoutError)
+
+    replayed = tool.replay(record)
+    with pytest.raises(RuntimeError, match="TimeoutError"):
+        replayed({})
+
+
+def test_assigned_timeout_is_checked_when_the_tool_runs():
+    """A timeout set after construction still has to be a positive number."""
+    tool = TOOL("slow", "Slow", {}, lambda: "ok")
+    tool.timeout_s = "soon"
+    with pytest.raises(ValueError, match="timeout_s"):
+        tool({})
+
+
 def test_timeout_applies_to_react_and_planact():
     """The timeout lives on the tool, so the other loops honor it too."""
     def slow():

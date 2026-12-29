@@ -20,7 +20,7 @@ When called with an arguments dict, TOOL unpacks it as keyword arguments and inv
 
 A tool may return a string, a dict, or any other value, as before. It may also return `tool_result(text, is_error=False)`, which the agent sends to the model as `text` and counts when `is_error` is true. A dict without `"type": "tool_result"` is still sent as JSON.
 
-When `timeout_s` is set, the agent stops waiting after that many seconds and answers with the usual `Error executing tool ...` text. Python cannot kill the thread, so the function may still be running. When `max_result_chars` is set, a longer result is shortened and the full text is stored in MEMORY.
+When `timeout_s` is set, the tool stops waiting after that many seconds. A direct call raises `TimeoutError`. The agent answers with the usual `Error executing tool ...` text. Python cannot kill the thread, so the function may still be running. A late success is ignored, and a recorded timeout stays a failed exchange. When `max_result_chars` is set, the agent shortens a longer result. The shown text keeps the head, a cut note, and the tail, so it can be longer than the cap. The full text is stored in MEMORY.
 
 An MCP tool is an ordinary TOOL, so a flag can be set after discovery: `tool.timeout_s = 30`.
 
@@ -36,8 +36,8 @@ An MCP tool is an ordinary TOOL, so a flag can be set after discovery: `tool.tim
 | fn | Callable to execute. Receives keyword arguments matching the parameter names. |
 | concurrent_safe | True when the tool may run beside other safe tools. Used only when the agent also sets `max_parallel_tools`. Default False. |
 | mutating | True when the tool can change state. Default False. |
-| timeout_s | Seconds to wait for the tool. Default None, which waits with no limit. |
-| max_result_chars | Cap on the result text. Default None, which leaves the result unchanged. |
+| timeout_s | Seconds the tool waits. Default None, which waits with no limit. |
+| max_result_chars | Cap the agent applies to the result text. Default None, which leaves the result unchanged. |
 
 ## Usage
 

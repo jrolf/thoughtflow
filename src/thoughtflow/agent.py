@@ -24,7 +24,6 @@ import time
 from thoughtflow._util import event_stamp
 from thoughtflow.llm import LLM
 from thoughtflow.llm_chat import CHAT_SERVICES
-from thoughtflow.tool import run_with_timeout
 
 _FENCED_JSON_RE = re.compile(
     r"^\s*```(?:json)?\s*\n?(.*?)\n?\s*```\s*$",
@@ -188,8 +187,9 @@ class AGENT:
                 sends no extra params.
             on_event (callable, optional): Receives stream events. Setting it
                 makes the loop stream. ``None`` does not stream.
-            cancel (threading.Event, optional): Set it to end the run with
-                status ``cancelled``. Clear it before reusing the agent.
+            cancel (threading.Event, optional): Set it to stop the next step
+                with status ``cancelled``. A reply that already completed is
+                kept. Clear it before reusing the agent.
             hooks (dict, optional): Callables keyed by hook name. ``None``
                 runs no hooks. See ``HOOK_NAMES``.
             max_parallel_tools (int, optional): Run safe tools together, up to
@@ -221,6 +221,12 @@ class AGENT:
             or warn_at >= 1
         ):
             raise ValueError("warn_at must be a number above 0 and below 1")
+        for key in ("max_seconds", "max_cost"):
+            value = self.budget.get(key)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                raise ValueError("{} must be a positive number, got {!r}".format(key, value))
         self.checkpoint = checkpoint
         self.protocol = protocol
         self.name = name
@@ -695,13 +701,6 @@ class AGENT:
             return _ToolErrorText("Error: Tool '{}' not found.".format(tool_name))
 
         try:
-            timeout_s = getattr(tool, "timeout_s", None)
-            if isinstance(timeout_s, (int, float)) and not isinstance(timeout_s, bool):
-                def invoke():
-                    """Call the tool so the timeout wrapper can run it."""
-                    return tool(arguments, context=context)
-
-                return run_with_timeout(invoke, timeout_s)
             return tool(arguments, context=context)
         except Exception as e:
             return _ToolErrorText(
@@ -845,7 +844,14 @@ class AGENT:
                 continue
 
             if not calls:
-                note = self._finish_note(content, memory, state, iterations)
+                try:
+                    note = self._finish_note(content, memory, state, iterations)
+                except Exception as e:
+                    # Keep the model text, but do not treat a broken gate as success.
+                    memory.add_msg("assistant", content)
+                    state["error"] = str(e)
+                    status = "error"
+                    break
                 if note is not None:
                     memory.add_msg("assistant", content)
                     memory.add_msg("user", note, metadata={"internal": True})
@@ -884,8 +890,12 @@ class AGENT:
 
         Returns:
             str or None: The note to send back to the model, or ``None`` to
-            accept the reply. A missing hook, a raised hook, a reached
-            refusal limit, or no remaining model call all accept.
+            accept the reply. A missing hook, a reached refusal limit, or no
+            remaining model call all accept.
+
+        Raises:
+            Exception: Whatever ``on_finish`` raised. The caller ends the run
+                as ``error`` so a broken gate cannot approve the answer.
         """
         hook = self._hook("on_finish")
         if hook is None:
@@ -895,7 +905,7 @@ class AGENT:
             note = hook(content, memory)
         except Exception as exc:
             memory.add_log("Agent '{}' hook 'on_finish' error: {}".format(self.name, exc))
-            return None
+            raise
         if not isinstance(note, str) or not note:
             return None
         limit = self.budget.get("max_finish_refusals", 1)

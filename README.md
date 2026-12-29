@@ -208,6 +208,7 @@ agent = AGENT(
 | `max_result_chars` | Cap tool result text | Off |
 | `agent.post(text)` | Deliver a message before the next model call | Off |
 | `TOOL(..., timeout_s=, max_result_chars=)` | Per-tool timeout and cap | Off |
+| `tool_result(text, is_error=False)` | Structured tool result the loop can count | Off |
 
 ---
 

@@ -222,10 +222,11 @@ class TOOL:
                 safe tools. The agent uses that only when it is also given
                 ``max_parallel_tools``. Default False.
             mutating (bool): True when this tool can change state. Default False.
-            timeout_s (float, optional): Seconds to wait for this tool. ``None``
-                waits with no limit, as today.
-            max_result_chars (int, optional): Cap on the result text. ``None``
-                leaves the result unchanged, as today.
+            timeout_s (float, optional): Seconds this tool waits. ``None``
+                waits with no limit, as today. A late success after the timeout
+                is ignored.
+            max_result_chars (int, optional): Cap the agent applies to the
+                result text. ``None`` leaves the result unchanged, as today.
         """
         self.name = name
         self.needs_context = needs_context
@@ -346,6 +347,12 @@ class TOOL:
         Returns:
             The result of executing the wrapped function.
 
+        Raises:
+            TimeoutError: When ``timeout_s`` is set and the function is still
+                running after that many seconds. The function may still finish
+                later. That late result is ignored.
+            Exception: Whatever the wrapped function raised.
+
         Example:
             >>> tool = TOOL("add", "Add numbers", {...}, lambda a, b: a + b)
             >>> tool({"a": 2, "b": 3})
@@ -360,68 +367,119 @@ class TOOL:
             rec_key, rec_request = self._request_signature(arguments)
 
         try:
-            if self.needs_context:
-                result = self.fn(context=context, **arguments)
-            else:
-                result = self.fn(**arguments)
-            self.last_result = result
-            self.last_error = None
-
-            duration_ms = (time_module.time() - start_time) * 1000
-            self.execution_history.append({
-                'stamp': event_stamp(),
-                'duration_ms': duration_ms,
-                'success': True,
-                'error': None,
-            })
-            if rec_mem is not None:
-                with self._record_lock:
-                    threshold = getattr(rec_mem, "object_threshold", 10000)
-                    if (
-                        threshold is not None
-                        and hasattr(rec_mem, "set_obj")
-                        and estimate_size(result) > threshold
-                    ):
-                        obj_stamp = rec_mem.set_obj(copy.deepcopy(result))
-                        rec_entry = {"ok": True, "result_obj_ref": obj_stamp}
-                    else:
-                        rec_entry = {"ok": True, "result": copy.deepcopy(result)}
-                    rec_mem.add_exchange(
-                        kind="tool",
-                        key=rec_key,
-                        service="tool",
-                        model=self.name,
-                        request=copy.deepcopy(rec_request),
-                        response=[rec_entry],
-                    )
+            result = self._invoke(arguments, context)
+            self._store_success(result, start_time, rec_mem, rec_key, rec_request)
             return result
-
         except Exception as e:
-            self.last_error = e
-            duration_ms = (time_module.time() - start_time) * 1000
-            self.execution_history.append({
-                'stamp': event_stamp(),
-                'duration_ms': duration_ms,
-                'success': False,
-                'error': str(e),
-            })
-            if rec_mem is not None:
-                with self._record_lock:
-                    rec_mem.add_exchange(
-                        kind="tool",
-                        key=rec_key,
-                        service="tool",
-                        model=self.name,
-                        request=rec_request,
-                        response=[
-                            {
-                                "ok": False,
-                                "error_type": type(e).__name__,
-                                "error": str(e),
-                            }
-                        ],
-                    )
+            self._store_failure(e, start_time, rec_mem, rec_key, rec_request)
             raise
+
+    def _invoke(self, arguments, context):
+        """
+        Run the wrapped function, waiting only up to ``timeout_s`` when set.
+
+        The wait happens here so recording stays on the caller thread. A
+        function that finishes after the timeout cannot write a later success.
+
+        Args:
+            arguments (dict): Keyword arguments for the function.
+            context: Runtime context forwarded when ``needs_context`` is True.
+
+        Returns:
+            The return value of the wrapped function.
+        """
+        def invoke():
+            """Call the wrapped function with or without context."""
+            if self.needs_context:
+                return self.fn(context=context, **arguments)
+            return self.fn(**arguments)
+
+        timeout_s = self.timeout_s
+        if timeout_s is None:
+            return invoke()
+        # Assignment after construction, such as ``tool.timeout_s = 30``, skips
+        # the constructor check. Validate here so a bad value cannot skip the wait.
+        timeout_s = _positive_number(timeout_s, "timeout_s")
+        return run_with_timeout(invoke, timeout_s)
+
+    def _store_success(self, result, start_time, rec_mem, rec_key, rec_request):
+        """
+        Record a successful call on the tool and, when recording, in memory.
+
+        Args:
+            result: The value returned by the wrapped function.
+            start_time (float): ``time.time()`` reading from the start of the call.
+            rec_mem: MEMORY being recorded into, or ``None``.
+            rec_key: Exchange key for this call, or ``None``.
+            rec_request: Request dict for this call, or ``None``.
+        """
+        self.last_result = result
+        self.last_error = None
+        duration_ms = (time_module.time() - start_time) * 1000
+        self.execution_history.append({
+            'stamp': event_stamp(),
+            'duration_ms': duration_ms,
+            'success': True,
+            'error': None,
+        })
+        if rec_mem is None:
+            return
+        with self._record_lock:
+            threshold = getattr(rec_mem, "object_threshold", 10000)
+            if (
+                threshold is not None
+                and hasattr(rec_mem, "set_obj")
+                and estimate_size(result) > threshold
+            ):
+                obj_stamp = rec_mem.set_obj(copy.deepcopy(result))
+                rec_entry = {"ok": True, "result_obj_ref": obj_stamp}
+            else:
+                rec_entry = {"ok": True, "result": copy.deepcopy(result)}
+            rec_mem.add_exchange(
+                kind="tool",
+                key=rec_key,
+                service="tool",
+                model=self.name,
+                request=copy.deepcopy(rec_request),
+                response=[rec_entry],
+            )
+
+    def _store_failure(self, error, start_time, rec_mem, rec_key, rec_request):
+        """
+        Record a failed call, including a timeout, on the tool and in memory.
+
+        Args:
+            error (Exception): The error raised by the call or the timeout.
+            start_time (float): ``time.time()`` reading from the start of the call.
+            rec_mem: MEMORY being recorded into, or ``None``.
+            rec_key: Exchange key for this call, or ``None``.
+            rec_request: Request dict for this call, or ``None``.
+        """
+        self.last_error = error
+        duration_ms = (time_module.time() - start_time) * 1000
+        self.execution_history.append({
+            'stamp': event_stamp(),
+            'duration_ms': duration_ms,
+            'success': False,
+            'error': str(error),
+        })
+        if rec_mem is None:
+            return
+        with self._record_lock:
+            rec_mem.add_exchange(
+                kind="tool",
+                key=rec_key,
+                service="tool",
+                model=self.name,
+                request=rec_request,
+                response=[
+                    {
+                        "ok": False,
+                        "error_type": type(error).__name__,
+                        "error": str(error),
+                    }
+                ],
+            )
 
     def to_schema(self):
         """

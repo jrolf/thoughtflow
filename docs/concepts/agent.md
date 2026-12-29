@@ -68,7 +68,7 @@ When the `LLM` supports `chat()`, `AGENT` (and the functional `tool_loop(memory,
 4. **Govern & execute** — check `allow=[...]`, `on_tool_call`, `policy` (`"allow"`, `"deny"`, `"approve"`, `"approve_over"`, or `callable(name, args)`), and `budget` (`max_model_calls`, `max_tool_calls`, `max_tokens`). Every `tool_call_id` receives a `role="tool"` answer (even when vetoed, unknown, or budget-halted) and triggers `checkpoint(memory)`.
 5. **Suspend & resume** — if a call requires approval, `AGENT` calls `memory.suspend(...)` and returns with `{name}_status == "suspended"`. Rehydrate the `MEMORY` later and call `agent(memory, decision={"approve": True})` to resume directly from the unanswered `tool_calls` without re-running completed tools.
 6. **Finish reasons (opt-in)** — This native loop records the reason in `{name}_outcome["finish_reason"]` and by default does not act on it. Set `max_length_retries` to any integer, `0` included, to act on it: a `length` or `max_tokens` reply is then not treated as success, its tool calls are answered with an error and are not run, the partial text stays in `{name}_result`, and the model is asked again up to that many times. A `content_filter` reply stops with that status and keeps its tool calls on the transcript without running them. The text protocol does not read `finish_reason`.
-7. **Outcome recording** — stores `{name}_status` (`"final"`, `"suspended"`, `"max_iterations"`, `"budget_exhausted"`, `"vetoed"`, `"length"`, `"content_filter"`, or `"error"`) and `{name}_outcome` (`ok`, `model_calls`, `tool_calls`, `length_hits`, token counts, `vetoed`).
+7. **Outcome recording** — stores `{name}_status` (`"final"`, `"suspended"`, `"max_iterations"`, `"budget_exhausted"`, `"vetoed"`, `"length"`, `"content_filter"`, `"cancelled"`, or `"error"`) and `{name}_outcome` (`ok`, `model_calls`, `tool_calls`, `length_hits`, token counts, `vetoed`). A failed tool adds `tool_errors`. A budget stop adds `budget`.
 
 ### 2. Text-JSON Fallback Protocol (`anthropic`, `gemini`, or `call()`-only mocks)
 
@@ -82,7 +82,7 @@ When the `LLM` does not support `LLM.chat()`, `AGENT` automatically runs the tex
 agent = AGENT(llm=llm, tools=tools, on_event=show)
 ```
 
-`params={...}` is sent with every `llm.chat` call. `cancel=event` ends the run with status `cancelled` when the event is set. Clear the event before reusing the agent. An exception raised by `on_event` ends the run with status `error`. These options need native tool calls. `protocol="text"`, `ReactAgent`, and `PlanActAgent` raise `ValueError` if you pass them.
+`params={...}` is sent with every `llm.chat` call. `cancel=event` stops the next step and ends the run with status `cancelled`. A reply that already completed is kept. Clear the event before reusing the agent. An exception raised by `on_event` ends the run with status `error`. These options need native tool calls. `protocol="text"`, `ReactAgent`, and `PlanActAgent` raise `ValueError` if you pass them.
 
 ## Hooks
 
@@ -93,10 +93,10 @@ agent = AGENT(llm=llm, tools=tools, on_event=show)
 - `after_model(message, memory)` observes the reply
 - `before_tool(call, memory)` returns `None`, a replacement call, or `False` to skip. It runs again for the waiting call when a suspended run resumes.
 - `after_tool(call, outcome, memory)` observes each answer written for one call
-- `on_finish(text, memory)` returns `None` to accept, or a string to refuse and ask again
+- `on_finish(text, memory)` returns `None` to accept, or a string to refuse and ask again. If this hook raises, the run ends as `error`.
 - `on_stop(status, memory)` runs after the status is written
 
-A hook that shapes or guards the run fails closed. A hook that only observes is logged if it raises, and the run continues.
+A hook that shapes or guards the run fails closed. A hook that only observes is logged if it raises, and the run continues. With `max_parallel_tools`, `before_tool` for a batch runs before any tool in that batch finishes, so a later hook in the same batch does not see an earlier result.
 
 Closing thought when the loop ran out of room:
 
@@ -120,7 +120,7 @@ agent = AGENT(llm=llm, tools=tools, hooks={"after_tool": log_choice})
 
 ## Time, cost, and warnings
 
-`budget` also accepts `max_seconds` and `max_cost`. A stop still uses status `budget_exhausted`, and `{name}_outcome["budget"]` names the limit. `max_seconds` counts active run time and does not interrupt a call already in progress. Use `LLM(deadline_s=...)` or a tool `timeout_s` for that. `max_cost` needs a cost on the usage record. If a reply has no cost, the agent logs that once and names `LLM(prices=...)`.
+`budget` also accepts `max_seconds` and `max_cost`. Both must be positive numbers. A stop still uses status `budget_exhausted`, and `{name}_outcome["budget"]` names the limit. `max_seconds` counts active run time and does not interrupt a call already in progress. Use `LLM(deadline_s=...)` or a tool `timeout_s` for that. `max_cost` needs a cost on the usage record. If a reply has no cost, the agent logs that once and names `LLM(prices=...)`.
 
 `budget={"warn_at": 0.85}` adds one internal notice when any set limit is nearly used, and one notice before the last allowed model call. Without `warn_at`, no notice is added.
 
@@ -136,7 +136,7 @@ Two choices are required. The tool sets `concurrent_safe=True`, and the agent se
 
 ## Capped tool results
 
-`AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The full text stays in MEMORY. Without the option, results are unchanged.
+`AGENT(..., max_result_chars=N)` shortens a tool result longer than N characters, unless that tool sets its own `max_result_chars`. The shown text keeps the head, a cut note, and the tail, so it can be longer than N. The full text stays in MEMORY. Without the option, results are unchanged.
 
 ## The on_tool_call Hook
 

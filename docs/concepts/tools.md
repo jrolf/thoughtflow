@@ -140,9 +140,9 @@ def read_file(path):
 reader = TOOL("read_file", "Read a file.", {"path": {"type": "string"}}, read_file, timeout_s=5, max_result_chars=2000)
 ```
 
-`concurrent_safe=True` and `mutating=True` only record facts. The agent does not act on them unless you ask it to. After an MCP tool is discovered, set a flag on the object: `tool.timeout_s = 30`.
+`concurrent_safe=True` and `mutating=True` only record facts. The agent does not act on them unless you ask it to. `timeout_s` is honored by the tool itself, including a direct call. After an MCP tool is discovered, set a flag on the object: `tool.timeout_s = 30`.
 
-When a result is capped, the full text is stored in MEMORY. A small tool can read it back:
+When a result is capped, the agent keeps the head, a cut note, and the tail, and the full text is stored in MEMORY. A small tool can read it back:
 
 ```python
 def read_full_result(stamp, context=None):

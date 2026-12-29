@@ -253,6 +253,20 @@ def test_on_finish_can_refuse_once_and_a_stubborn_gate_stops():
     assert len(llm.calls) == 2
 
 
+def test_on_finish_error_ends_the_run():
+    """A broken finish gate ends the run as error and does not keep the answer."""
+    def boom(text, memory):
+        """Fail while deciding whether the answer is done."""
+        raise RuntimeError("gate down")
+
+    llm = ScriptedLLM([{"content": "answer"}])
+    memory = AGENT(llm=llm, name="agent", hooks={"on_finish": boom})(user_memory())
+    assert memory.get_var("agent_status") == "error"
+    assert memory.get_var("agent_result") is None
+    assert memory.get_var("agent_outcome")["error"] == "gate down"
+    assert memory.get_msgs(include=["assistant"])[0]["content"] == "answer"
+
+
 def test_on_finish_on_the_last_iteration_keeps_the_answer():
     """A refusal is ignored when the loop cannot call the model again."""
     llm = ScriptedLLM([{"content": "only"}])
