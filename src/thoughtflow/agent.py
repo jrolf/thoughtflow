@@ -15,8 +15,11 @@ parts of the loop to implement different agentic methodologies.
 
 from __future__ import annotations
 
+import collections
+import copy
 import json
 import re
+import time
 
 from thoughtflow._util import event_stamp
 from thoughtflow.llm import LLM
@@ -38,6 +41,38 @@ _FILTERED_TOOL_ERROR = (
     "Error: the reply was blocked by a content filter, so this tool call was not run."
 )
 _CUT_OFF_REASONS = ("length", "max_tokens")
+
+
+def _now():
+    """Return a monotonic clock reading. Tests replace this function."""
+    return time.monotonic()
+
+
+_WARN_NOTICE = (
+    "You are near a run limit. Finish with the best answer you can give now."
+)
+_LAST_CALL_NOTICE = (
+    "This is the last allowed model call. Answer now with what you have."
+)
+HOOK_NAMES = (
+    "build_messages",
+    "before_model",
+    "after_model",
+    "before_tool",
+    "after_tool",
+    "on_finish",
+    "on_stop",
+    "before_first_mutation",
+)
+
+
+class _ToolErrorText(str):
+    """
+    An error string from ``_execute_tool``.
+
+    It compares and prints like the plain string callers already see. The
+    subclass lets the loop count a failed tool without changing that text.
+    """
 
 
 class AGENT:
@@ -100,6 +135,12 @@ class AGENT:
         checkpoint=None,
         protocol="auto",
         max_length_retries=None,
+        max_result_chars=None,
+        params=None,
+        on_event=None,
+        cancel=None,
+        hooks=None,
+        max_parallel_tools=None,
     ):
         """
         Initialize an AGENT with an LLM, tools, and configuration.
@@ -123,7 +164,9 @@ class AGENT:
                 A callable ``policy(name, arguments)`` returns the same values.
                 ``{"mode": "deny", "halt": True}`` ends the run as ``vetoed``.
             budget (dict, optional): Hard limits ``max_model_calls``,
-                ``max_tool_calls``, ``max_tokens`` (prompt + completion).
+                ``max_tool_calls``, ``max_tokens`` (prompt + completion),
+                ``max_seconds``, and ``max_cost``. ``warn_at`` adds one notice
+                near a limit. Unknown keys are ignored.
             checkpoint (callable, optional): ``checkpoint(memory)`` called after
                 the assistant tool_calls are written and after every tool result.
             protocol (str): ``"native"`` (``llm.chat`` tool calls), ``"text"``
@@ -137,6 +180,21 @@ class AGENT:
                 as incomplete: its tool calls are not run, and the model is
                 asked again up to this many times. The reason is recorded in
                 ``{name}_outcome["finish_reason"]`` either way.
+            max_result_chars (int, optional): Default cap on tool result text
+                for tools that do not set their own. ``None`` leaves results
+                unchanged.
+            params (dict, optional): Passed to every ``llm.chat`` call. ``None``
+                sends no extra params.
+            on_event (callable, optional): Receives stream events. Setting it
+                makes the loop stream. ``None`` does not stream.
+            cancel (threading.Event, optional): Set it to stop the next step
+                with status ``cancelled``. A reply that already completed is
+                kept. Clear it before reusing the agent.
+            hooks (dict, optional): Callables keyed by hook name. ``None``
+                runs no hooks. See ``HOOK_NAMES``.
+            max_parallel_tools (int, optional): Run safe tools together, up to
+                this many at a time. ``None`` keeps every tool serial. ``1``
+                is also serial.
         """
         if protocol not in ("auto", "native", "text"):
             raise ValueError("protocol must be 'auto', 'native', or 'text', got: {!r}".format(protocol))
@@ -146,9 +204,29 @@ class AGENT:
             or max_length_retries < 0
         ):
             raise ValueError("max_length_retries must be a non-negative integer")
+        if max_result_chars is not None and (
+            isinstance(max_result_chars, bool)
+            or not isinstance(max_result_chars, int)
+            or max_result_chars <= 0
+        ):
+            raise ValueError("max_result_chars must be a positive integer")
         self.allow = list(allow) if allow is not None else None
         self.policy = policy
         self.budget = dict(budget or {})
+        warn_at = self.budget.get("warn_at")
+        if warn_at is not None and (
+            isinstance(warn_at, bool)
+            or not isinstance(warn_at, (int, float))
+            or warn_at <= 0
+            or warn_at >= 1
+        ):
+            raise ValueError("warn_at must be a number above 0 and below 1")
+        for key in ("max_seconds", "max_cost"):
+            value = self.budget.get(key)
+            if value is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                raise ValueError("{} must be a positive number, got {!r}".format(key, value))
         self.checkpoint = checkpoint
         self.protocol = protocol
         self.name = name
@@ -158,10 +236,33 @@ class AGENT:
         self.system_prompt = system_prompt
         self.max_iterations = max_iterations
         self.max_length_retries = max_length_retries
+        self.max_result_chars = max_result_chars
         self.on_tool_call = on_tool_call
         self.merge_augments = merge_augments
         self.iteration_count = 0
         self._tool_map = {t.name: t for t in self.tools}
+        # Only the options the caller set. Public names are left alone so a
+        # subclass that already uses self.params or self.cancel keeps working.
+        self._loop_options = {}
+        if params is not None:
+            self._loop_options["params"] = params
+        if on_event is not None:
+            self._loop_options["on_event"] = on_event
+        if cancel is not None:
+            self._loop_options["cancel"] = cancel
+        if hooks is not None:
+            self._loop_options["hooks"] = self._checked_hooks(hooks)
+        if max_parallel_tools is not None:
+            if (
+                isinstance(max_parallel_tools, bool)
+                or not isinstance(max_parallel_tools, int)
+                or max_parallel_tools < 1
+            ):
+                raise ValueError("max_parallel_tools must be an integer of at least 1")
+            self._loop_options["max_parallel_tools"] = max_parallel_tools
+        # deque append and popleft are atomic, so post() needs no lock.
+        # A lock would also stop the agent from being copied.
+        self._inbox = collections.deque()
 
     def _governed(self):
         """True when any governance option needs the native protocol."""
@@ -169,11 +270,69 @@ class AGENT:
             self.allow is not None or self.policy or self.budget or self.checkpoint
         )
 
+    def _checked_hooks(self, hooks):
+        """
+        Return a copy of ``hooks`` after checking names and callables.
+
+        Raises:
+            ValueError: When ``hooks`` is not a dict, a name is unknown, or a
+                value is not callable.
+        """
+        if not isinstance(hooks, dict):
+            raise ValueError("hooks must be a dict, got {}".format(type(hooks).__name__))
+        unknown = sorted(set(hooks) - set(HOOK_NAMES))
+        if unknown:
+            raise ValueError(
+                "Unknown hooks: {}. Valid names: {}".format(
+                    ", ".join(unknown), ", ".join(HOOK_NAMES)
+                )
+            )
+        checked = {}
+        for name, hook in hooks.items():
+            if not callable(hook):
+                raise ValueError("hook '{}' must be callable".format(name))
+            checked[name] = hook
+        return checked
+
+    def _hook(self, name):
+        """Return one hook, or ``None`` when it was not set."""
+        hooks = self._loop_options.get("hooks") or {}
+        return hooks.get(name)
+
+    def _observe(self, memory, name, *args):
+        """
+        Run an observing hook and log a failure without stopping the run.
+
+        Args:
+            memory: MEMORY for this run.
+            name (str): Hook name.
+            *args: Arguments before ``memory``.
+        """
+        hook = self._hook(name)
+        if hook is None:
+            return
+        try:
+            hook(*(args + (memory,)))
+        except Exception as exc:
+            memory.add_log("Agent '{}' hook '{}' error: {}".format(self.name, name, exc))
+
+    def _option_names(self):
+        """Return the loop option names the caller set, in a stable order."""
+        return ", ".join(sorted(self._loop_options))
+
+    def _needs_native(self):
+        """True when governance or a loop option needs native tool calls."""
+        return self._governed() or bool(self._loop_options)
+
     def _use_native(self):
         """Resolve ``protocol`` to a boolean for this run."""
         if self.protocol == "native":
             return True
         if self.protocol == "text":
+            if self._loop_options:
+                raise ValueError(
+                    "{} need native tool calls".format(self._option_names())
+                )
             return False
         # A client may answer for itself; only a real True or False counts
         supports = getattr(self.llm, "supports_chat", None)
@@ -186,10 +345,16 @@ class AGENT:
             if service is None or service in CHAT_SERVICES:
                 return True
             # These have chat() too, but auto keeps them on the text protocol
-            # as before, unless governance needs native calls
+            # as before, unless governance or a loop option needs native calls
             native = isinstance(self.llm, LLM) and service in ("anthropic", "gemini")
-            if native and self._governed():
+            if native and self._needs_native():
                 return True
+        if self._loop_options and not self._governed():
+            raise ValueError(
+                "{} need native tool calls, but this llm has no usable chat()".format(
+                    self._option_names()
+                )
+            )
         if self._governed():
             raise ValueError(
                 "allow/policy/budget/checkpoint need native tool calls, but this llm has no "
@@ -197,7 +362,86 @@ class AGENT:
                 "services). "
                 "Use one of those or drop the governance options."
             )
+        if self._loop_options:
+            raise ValueError(
+                "{} need native tool calls, but this llm has no usable chat()".format(
+                    self._option_names()
+                )
+            )
         return False
+
+    def post(self, text, source="user"):
+        """
+        Queue a message for the next model call.
+
+        Safe to call from another thread while the agent is running. Posts
+        that arrive after the last model call wait for the next run.
+
+        Args:
+            text: Message text.
+            source (str): Who sent it. ``"user"`` is the default. Any other
+                source marks the delivered message as internal.
+
+        Example:
+            >>> agent = AGENT(llm=None)
+            >>> agent.post("Use the other file.")
+        """
+        self._inbox.append({"text": str(text), "source": str(source)})
+
+    def _deliver_posts(self, memory):
+        """
+        Deliver every waiting post as one user message.
+
+        Does nothing when the inbox is empty, so a plain run writes no extra
+        message and no emit.
+        """
+        items = []
+        while True:
+            try:
+                items.append(self._inbox.popleft())
+            except IndexError:
+                break
+        if not items:
+            return
+        texts = []
+        sources = []
+        for item in items:
+            texts.append(item["text"])
+            sources.append(item["source"])
+        metadata = {"inbox": sources}
+        if "user" not in sources:
+            metadata["internal"] = True
+        memory.add_msg("user", "\n\n".join(texts), metadata=metadata)
+        memory.emit("notices_delivered", {"agent": self.name, "count": len(items)})
+
+    def _cancel_set(self):
+        """True when the caller set a cancel event and that event is set."""
+        cancel = self._loop_options.get("cancel")
+        return cancel is not None and cancel.is_set()
+
+    def _chat_kwargs(self, tools):
+        """
+        Build the keywords for one ``llm.chat`` call.
+
+        ``tools`` is always passed. ``params``, ``cancel``, and ``on_event``
+        are passed only when the caller set them, so a client with the old
+        signature still works.
+        """
+        kwargs = {"tools": tools}
+        if "params" in self._loop_options:
+            kwargs["params"] = dict(self._loop_options["params"])
+        if "cancel" in self._loop_options:
+            kwargs["cancel"] = self._loop_options["cancel"]
+        if "on_event" in self._loop_options:
+            kwargs["on_event"] = self._loop_options["on_event"]
+        return kwargs
+
+    def _tool_context(self, call_id, memory):
+        """Context passed to a tool. ``cancel`` is included only when set."""
+        context = {"call_id": call_id, "memory": memory, "agent": self}
+        if "cancel" in self._loop_options:
+            context["cancel"] = self._loop_options["cancel"]
+        return context
 
     def __call__(self, memory, decision=None):
         """
@@ -211,7 +455,7 @@ class AGENT:
         Returns:
             MEMORY: The updated memory. ``{name}_status`` records how the run
             ended: final, suspended, max_iterations, budget_exhausted, vetoed,
-            length, content_filter, or error.
+            length, content_filter, cancelled, or error.
         """
         if self._use_native():
             return self._run_native(memory, decision)
@@ -239,6 +483,7 @@ class AGENT:
 
         for _ in range(self.max_iterations):
             self.iteration_count += 1
+            self._deliver_posts(memory)
 
             messages = self._build_messages(memory)
             params = self._build_params()
@@ -287,13 +532,14 @@ class AGENT:
                 # Uses "action" role for the tool request and "result" role
                 # for the tool output — these are valid MEMORY roles.
                 if hasattr(memory, "add_msg"):
+                    shown, stamp = self._shown_tool_text(memory, tool_name, result)
+                    result_body = {"name": tool_name, "result": shown}
+                    if stamp is not None:
+                        result_body["full_result"] = stamp
                     memory.add_msg("action", json.dumps({
                         "tool_call": {"name": tool_name, "arguments": arguments}
                     }))
-                    memory.add_msg("result", json.dumps({
-                        "name": tool_name,
-                        "result": str(result),
-                    }))
+                    memory.add_msg("result", json.dumps(result_body))
         else:
             # Max iterations reached without a final response
             if hasattr(memory, "add_log"):
@@ -452,12 +698,14 @@ class AGENT:
         """
         tool = self._tool_map.get(tool_name)
         if not tool:
-            return "Error: Tool '{}' not found.".format(tool_name)
+            return _ToolErrorText("Error: Tool '{}' not found.".format(tool_name))
 
         try:
             return tool(arguments, context=context)
         except Exception as e:
-            return "Error executing tool '{}': {}".format(tool_name, str(e))
+            return _ToolErrorText(
+                "Error executing tool '{}': {}".format(tool_name, str(e))
+            )
 
     # ------------------------------------------------------------------
     # Native tool-call protocol (write-ahead, governed, resumable)
@@ -474,6 +722,8 @@ class AGENT:
         """
         state = self._load_run_state(memory)
         self.iteration_count = 0
+        self._cost_unmeasured = False
+        self._active_started = _now()
         status = None
 
         if memory.is_suspended():
@@ -488,6 +738,13 @@ class AGENT:
 
         iterations = 0
         while status is None:
+            if self._cancel_set():
+                status = "cancelled"
+                break
+            if self._time_exhausted(state):
+                status = "budget_exhausted"
+                state["budget"] = "max_seconds"
+                break
             if iterations >= self.max_iterations:
                 status = "max_iterations"
                 memory.add_log("Agent '{}' reached max iterations ({}).".format(
@@ -496,22 +753,45 @@ class AGENT:
                 break
             if self._over_budget(state, "max_model_calls", "model_calls", extra=0):
                 status = "budget_exhausted"
+                state["budget"] = "max_model_calls"
                 break
             iterations += 1
             self.iteration_count = iterations
+            self._maybe_warn(memory, state, iterations)
+            self._deliver_posts(memory)
 
-            messages = self._native_messages(memory)
-            tools = [t.to_schema() for t in self.tools] or None
             try:
-                message = self.llm.chat(messages, tools=tools)
+                messages = self._native_messages(memory)
+                params = dict(self._loop_options.get("params") or {})
+                before_model = self._hook("before_model")
+                if before_model is not None:
+                    changed = before_model(messages, params, memory)
+                    if changed is not None:
+                        messages, params = changed
             except Exception as e:
+                memory.add_log("Agent '{}' model error: {}".format(self.name, e))
+                state["error"] = str(e)
+                status = "error"
+                break
+            tools = [t.to_schema() for t in self.tools] or None
+            chat_kwargs = self._chat_kwargs(tools)
+            if before_model is not None or "params" in self._loop_options:
+                chat_kwargs["params"] = params
+            try:
+                message = self.llm.chat(messages, **chat_kwargs)
+            except Exception as e:
+                if self._cancel_set():
+                    status = "cancelled"
+                    break
                 memory.add_log("Agent '{}' model error: {}".format(self.name, e))
                 state["error"] = str(e)
                 status = "error"
                 break
             state["model_calls"] += 1
             self._add_usage(state, message.get("usage"))
+            self._note_cost(memory, state, message.get("usage"))
             self._emit_usage_on_memory(memory, message.get("usage"))
+            self._observe(memory, "after_model", message)
 
             calls = list(message.get("tool_calls") or [])
             content = message.get("content") or ""
@@ -521,6 +801,14 @@ class AGENT:
             else:
                 finish_reason = None
             state["finish_reason"] = finish_reason
+
+            # An aborted reply is a cancel only when the caller asked to cancel.
+            # A complete reply that arrives as cancel is set is handled normally.
+            if self._cancel_set() and finish_reason == "aborted":
+                if content:
+                    memory.add_msg("assistant", content)
+                status = "cancelled"
+                break
 
             # Acting on the reason is opt-in; without max_length_retries the
             # reply is handled by what it contains, whatever stopped it
@@ -556,6 +844,18 @@ class AGENT:
                 continue
 
             if not calls:
+                try:
+                    note = self._finish_note(content, memory, state, iterations)
+                except Exception as e:
+                    # Keep the model text, but do not treat a broken gate as success.
+                    memory.add_msg("assistant", content)
+                    state["error"] = str(e)
+                    status = "error"
+                    break
+                if note is not None:
+                    memory.add_msg("assistant", content)
+                    memory.add_msg("user", note, metadata={"internal": True})
+                    continue
                 memory.add_msg("assistant", content)
                 memory.set_var(
                     "{}_result".format(self.name), content,
@@ -573,13 +873,57 @@ class AGENT:
             if self._over_budget(state, "max_tokens", "total_tokens", extra=0):
                 self._answer_remaining(memory, calls, "Error: token budget exhausted.")
                 status = "budget_exhausted"
+                state["budget"] = "max_tokens"
+                break
+            if self._cost_exhausted(state):
+                self._answer_remaining(memory, calls, "Error: cost budget exhausted.")
+                status = "budget_exhausted"
+                state["budget"] = "max_cost"
                 break
             status = self._process_calls(memory, self._unanswered_calls(memory), None, state)
 
         return self._finish(memory, status, state)
 
+    def _finish_note(self, content, memory, state, iterations):
+        """
+        Ask ``on_finish`` whether a final reply should be refused.
+
+        Returns:
+            str or None: The note to send back to the model, or ``None`` to
+            accept the reply. A missing hook, a reached refusal limit, or no
+            remaining model call all accept.
+
+        Raises:
+            Exception: Whatever ``on_finish`` raised. The caller ends the run
+                as ``error`` so a broken gate cannot approve the answer.
+        """
+        hook = self._hook("on_finish")
+        if hook is None:
+            return None
+        state["finish_refusals"] = state.get("finish_refusals", 0)
+        try:
+            note = hook(content, memory)
+        except Exception as exc:
+            memory.add_log("Agent '{}' hook 'on_finish' error: {}".format(self.name, exc))
+            raise
+        if not isinstance(note, str) or not note:
+            return None
+        limit = self.budget.get("max_finish_refusals", 1)
+        if state["finish_refusals"] >= limit:
+            return None
+        # Do not refuse when the loop cannot ask the model again.
+        if iterations >= self.max_iterations:
+            return None
+        if self._over_budget(state, "max_model_calls", "model_calls", extra=0):
+            return None
+        state["finish_refusals"] += 1
+        return note
+
     def _native_messages(self, memory):
         """System prompt plus provider-valid history for ``llm.chat``."""
+        build_messages = self._hook("build_messages")
+        if build_messages is not None:
+            return build_messages(memory)
         messages = []
         if self.system_prompt:
             messages.append({"role": "system", "content": self.system_prompt})
@@ -615,6 +959,25 @@ class AGENT:
             for key in state:
                 if key in prior and key != "error":
                     state[key] = prior[key]
+            # Present only after a tool has failed, so a clean run stays clean.
+            if "tool_errors" in prior:
+                state["tool_errors"] = prior["tool_errors"]
+            if "finish_refusals" in prior:
+                state["finish_refusals"] = prior["finish_refusals"]
+            if "seconds" in prior:
+                state["seconds"] = prior["seconds"]
+            if "cost" in prior:
+                state["cost"] = prior["cost"]
+            if prior.get("mutation_seen"):
+                state["mutation_seen"] = True
+            if prior.get("warned"):
+                state["warned"] = True
+            if prior.get("last_notice"):
+                state["last_notice"] = True
+        if "max_seconds" in self.budget:
+            state.setdefault("seconds", 0)
+        if "max_cost" in self.budget:
+            state.setdefault("cost", 0)
         return state
 
     def _emit_usage_on_memory(self, memory, usage):
@@ -642,6 +1005,86 @@ class AGENT:
         state["prompt_tokens"] += prompt
         state["completion_tokens"] += completion
         state["total_tokens"] += prompt + completion
+
+    def _elapsed(self, state):
+        """Add active time since the last check to ``state["seconds"]``."""
+        if "max_seconds" not in self.budget:
+            return 0
+        now = _now()
+        started = getattr(self, "_active_started", now)
+        state["seconds"] = state.get("seconds", 0) + (now - started)
+        self._active_started = now
+        return state["seconds"]
+
+    def _time_exhausted(self, state):
+        """True when ``max_seconds`` is set and active time has reached it."""
+        limit = self.budget.get("max_seconds")
+        if limit is None:
+            return False
+        return self._elapsed(state) >= limit
+
+    def _note_cost(self, memory, state, usage):
+        """Add reply cost when ``max_cost`` is set, or log that it cannot be measured."""
+        if "max_cost" not in self.budget:
+            return
+        cost = None
+        if isinstance(usage, dict):
+            cost = usage.get("cost")
+        if cost is None:
+            if not self._cost_unmeasured:
+                memory.add_log(
+                    "Agent '{}' cannot measure max_cost because the reply has no cost. "
+                    "Set LLM(prices=...) or use a provider that reports cost.".format(self.name)
+                )
+                self._cost_unmeasured = True
+            return
+        state["cost"] = state.get("cost", 0) + float(cost)
+
+    def _cost_exhausted(self, state):
+        """True when ``max_cost`` is set and accumulated cost has reached it."""
+        limit = self.budget.get("max_cost")
+        if limit is None:
+            return False
+        return state.get("cost", 0) >= limit
+
+    def _maybe_warn(self, memory, state, iterations):
+        """Add at most one budget notice before a model call."""
+        warn_at = self.budget.get("warn_at")
+        if warn_at is None:
+            return
+        last_call = iterations >= self.max_iterations
+        if last_call and not state.get("last_notice"):
+            memory.add_msg("user", _LAST_CALL_NOTICE, metadata={"internal": True})
+            state["last_notice"] = True
+            return
+        if state.get("warned") or state.get("last_notice"):
+            return
+        fraction = self._budget_fraction(state, iterations)
+        if fraction >= warn_at:
+            memory.add_msg("user", _WARN_NOTICE, metadata={"internal": True})
+            state["warned"] = True
+
+    def _budget_fraction(self, state, iterations):
+        """Largest used fraction across max_iterations and every set limit."""
+        fractions = []
+        if self.max_iterations:
+            fractions.append(iterations / float(self.max_iterations))
+        pairs = (
+            ("max_model_calls", "model_calls"),
+            ("max_tool_calls", "tool_calls"),
+            ("max_tokens", "total_tokens"),
+            ("max_seconds", "seconds"),
+            ("max_cost", "cost"),
+        )
+        if "max_seconds" in self.budget:
+            self._elapsed(state)
+        for limit_key, counter_key in pairs:
+            limit = self.budget.get(limit_key)
+            if limit:
+                fractions.append(state.get(counter_key, 0) / float(limit))
+        if not fractions:
+            return 0
+        return max(fractions)
 
     def _over_budget(self, state, limit_key, counter_key, extra=0):
         """True when ``counter + extra`` would exceed the configured limit."""
@@ -741,81 +1184,491 @@ class AGENT:
             return call_id in verdict
         return bool(verdict)
 
+    def _read_call(self, call):
+        """
+        Normalize one tool call into id, name, arguments, and error.
+
+        Accepts the ``chat()`` shape (``name`` and ``arguments``) and the
+        OpenAI wire shape (``function.name`` and ``function.arguments``).
+        A wire call whose arguments are not JSON keeps the parse error in
+        ``error`` so the gate can answer it without running the tool.
+
+        Args:
+            call (dict): One tool call from the assistant message.
+
+        Returns:
+            dict: ``{"id", "name", "arguments", "error"}``.
+
+        Example:
+            >>> AGENT(llm=None)._read_call({"id": "c1", "name": "add", "arguments": {"a": 1}})
+            {'id': 'c1', 'name': 'add', 'arguments': {'a': 1}, 'error': None}
+        """
+        name = call.get("name", "")
+        arguments = call.get("arguments") or {}
+        error = call.get("arguments_error")
+        if isinstance(call.get("function"), dict):
+            # Wire-format call (hand-built or imported transcript).
+            name = call["function"].get("name", "")
+            raw = call["function"].get("arguments", "")
+            try:
+                if isinstance(raw, str) and raw.strip():
+                    arguments = json.loads(raw)
+                else:
+                    arguments = raw or {}
+            except ValueError as exc:
+                error = str(exc)
+        return {
+            "id": call.get("id"),
+            "name": name,
+            "arguments": arguments,
+            "error": error,
+        }
+
+    def _gate_call(self, memory, call, decision, state, planned=0):
+        """
+        Decide whether one normalized call may run.
+
+        Checks run in the same order as before this split: argument error,
+        availability, ``on_tool_call``, policy, approval, then the tool
+        budget. The gate may write a log and may increment ``state["vetoed"]``.
+        It never writes a tool message or a suspension; the caller does that
+        from the verdict.
+
+        Args:
+            memory: MEMORY for this run. Used only for the block log.
+            call (dict): A call from ``_read_call``.
+            decision (dict, optional): Resume decision for an approval.
+            state (dict): Run counters.
+            planned (int): Calls already accepted in this batch and not yet
+                counted in ``state["tool_calls"]``. Added to the budget check.
+
+        Returns:
+            dict: One of ``{"action": "run"}``, ``{"action": "answer", "text"}``,
+            ``{"action": "suspend"}``, ``{"action": "halt", "text"}``, or
+            ``{"action": "budget"}``.
+
+        Example:
+            >>> agent = AGENT(llm=None, tools=[])
+            >>> agent._gate_call(None, {"id": "c1", "name": "x", "arguments": {}, "error": None}, None, {"vetoed": 0, "tool_calls": 0})
+            {'action': 'answer', 'text': "Error: tool 'x' is not available."}
+        """
+        name = call["name"]
+        arguments = call["arguments"]
+        if call.get("error"):
+            text = "Error: invalid arguments for '{}': {}".format(name, call["error"])
+            return {"action": "answer", "text": text}
+        before_tool = self._hook("before_tool")
+        if before_tool is not None:
+            try:
+                offered = {
+                    "id": call["id"],
+                    "name": call["name"],
+                    "arguments": copy.deepcopy(call["arguments"]),
+                }
+                replacement = before_tool(offered, memory)
+            except Exception as exc:
+                text = "Error: before_tool failed for '{}': {}".format(call["name"], exc)
+                return {"action": "answer", "text": text}
+            if replacement is False:
+                text = "Blocked: '{}' was not permitted by the host.".format(call["name"])
+                return {"action": "answer", "text": text}
+            if isinstance(replacement, dict):
+                new_name = replacement.get("name", call["name"])
+                new_arguments = replacement.get("arguments", call["arguments"])
+                if new_name != call["name"] or new_arguments != call["arguments"]:
+                    memory.add_log(
+                        "Agent '{}' before_tool changed call '{}'.".format(self.name, call["id"])
+                    )
+                call["name"] = new_name
+                call["arguments"] = new_arguments
+        name = call["name"]
+        arguments = call["arguments"]
+        if name not in self._tool_map or (self.allow is not None and name not in self.allow):
+            text = "Error: tool '{}' is not available.".format(name)
+            return {"action": "answer", "text": text}
+        if self.on_tool_call and self.on_tool_call(name, arguments) is False:
+            state["vetoed"] += 1
+            memory.add_log("Tool call blocked by hook: {}".format(name))
+            text = "Blocked: '{}' was not permitted by the host.".format(name)
+            return {"action": "answer", "text": text}
+
+        mode, spec = self._policy_for(name, arguments)
+        if mode == "deny":
+            state["vetoed"] += 1
+            text = "Denied: policy does not allow '{}'.".format(name)
+            if spec.get("halt"):
+                return {"action": "halt", "text": text}
+            return {"action": "answer", "text": text}
+        if self._needs_approval(mode, spec, arguments):
+            approved = self._approved(decision, call["id"])
+            if approved is None:
+                return {"action": "suspend"}
+            if not approved:
+                state["vetoed"] += 1
+                text = "Denied: approver rejected '{}'.".format(name)
+                return {"action": "answer", "text": text}
+
+        if self._over_budget(state, "max_tool_calls", "tool_calls", extra=planned):
+            return {"action": "budget"}
+        return {"action": "run"}
+
+    def _as_outcome(self, result):
+        """
+        Turn a tool return value into text and an error flag.
+
+        A dict counts as a structured result only when ``type`` is
+        ``"tool_result"``. Any other dict is still sent as JSON, as today.
+
+        Args:
+            result: The value returned by the tool.
+
+        Returns:
+            dict: ``text``, ``is_error``, and any extra keys from a structured result.
+
+        Example:
+            >>> AGENT(llm=None)._as_outcome("ok")["text"]
+            'ok'
+        """
+        if isinstance(result, dict) and result.get("type") == "tool_result":
+            outcome = dict(result)
+            outcome["text"] = str(outcome.get("text", ""))
+            outcome["is_error"] = bool(outcome.get("is_error"))
+            return outcome
+        if isinstance(result, str):
+            return {
+                "text": result,
+                "is_error": isinstance(result, _ToolErrorText),
+            }
+        return {
+            "text": json.dumps(result, default=str),
+            "is_error": False,
+        }
+
+    def _result_limit(self, tool_name):
+        """
+        Return the result cap for one tool, or ``None`` when there is none.
+
+        The tool's own ``max_result_chars`` wins. Otherwise the agent's
+        default is used. A tool that does not set the attribute is treated
+        as having no cap of its own.
+        """
+        tool = self._tool_map.get(tool_name)
+        if tool is not None:
+            own = getattr(tool, "max_result_chars", None)
+            if isinstance(own, int) and not isinstance(own, bool):
+                return own
+        return self.max_result_chars
+
+    def _cap_text(self, memory, tool_name, text):
+        """
+        Shorten ``text`` when a result cap applies, and keep the full text.
+
+        Args:
+            memory: MEMORY that can store the full text with ``set_obj``.
+            tool_name (str): Tool whose cap is consulted.
+            text (str): Result text after it has been turned into a string.
+
+        Returns:
+            tuple: ``(shown_text, stamp)``. ``stamp`` is ``None`` when the
+            text was not cut, or when memory cannot store objects.
+
+        Example:
+            >>> AGENT(llm=None)._cap_text(None, "read", "short")
+            ('short', None)
+        """
+        limit = self._result_limit(tool_name)
+        if limit is None or len(text) <= limit:
+            return text, None
+
+        stamp = None
+        if hasattr(memory, "set_obj"):
+            stamp = memory.set_obj(text)
+
+        head_len = limit // 2
+        tail_len = limit - head_len
+        head = text[:head_len]
+        tail = text[-tail_len:] if tail_len else ""
+        if stamp is None:
+            note = "[cut: {} of {} characters shown]".format(limit, len(text))
+        else:
+            note = "[cut: {} of {} characters shown; full text stored as object {}]".format(
+                limit, len(text), stamp
+            )
+        shown = head + "\n" + note + "\n" + tail
+        return shown, stamp
+
+    def _shown_tool_text(self, memory, tool_name, result):
+        """
+        Return the text a text-protocol loop should store for one result.
+
+        Plain results keep ``str(result)``, which is what those loops stored
+        before. A structured result, or any result under a cap, uses the
+        outcome text and the cap.
+
+        Returns:
+            tuple: ``(text, stamp)``.
+        """
+        structured = isinstance(result, dict) and result.get("type") == "tool_result"
+        if not structured and self._result_limit(tool_name) is None:
+            return str(result), None
+        outcome = self._as_outcome(result)
+        return self._cap_text(memory, tool_name, outcome["text"])
+
+    def _answer_call(self, memory, call, text, metadata=None, outcome=None):
+        """
+        Write one tool answer and run the checkpoint hook.
+
+        Args:
+            memory: MEMORY for this run.
+            call (dict): A call from ``_read_call``.
+            text (str): The answer the model will see.
+            metadata (dict, optional): Stored only when given, for a capped result.
+            outcome (dict, optional): What ``after_tool`` sees. Defaults to the text.
+
+        Example:
+            >>> # agent._answer_call(memory, call, "5")  # doctest: +SKIP
+        """
+        if metadata:
+            memory.add_msg(
+                "tool", text, tool_call_id=call["id"], name=call["name"], metadata=metadata
+            )
+        else:
+            memory.add_msg("tool", text, tool_call_id=call["id"], name=call["name"])
+        self._run_checkpoint(memory)
+        if outcome is None:
+            outcome = {"text": text, "is_error": False}
+        self._observe(memory, "after_tool", call, outcome)
+
+    def _can_join_batch(self, call):
+        """
+        True when this call may run beside other safe calls.
+
+        The tool must say it is concurrent safe, must not be mutating, and
+        must not be recording, because MEMORY has no lock.
+        """
+        tool = self._tool_map.get(call["name"])
+        if tool is None:
+            return False
+        if getattr(tool, "concurrent_safe", False) is not True:
+            return False
+        if getattr(tool, "mutating", False):
+            return False
+        if getattr(tool, "_record_memory", None) is not None:
+            return False
+        return True
+
+    def _run_snapshot(self, memory, call, state):
+        """
+        Run ``before_first_mutation`` once, before the first mutating tool.
+
+        Returns:
+            str or None: An error answer when the hook raises, otherwise None.
+        """
+        hook = self._hook("before_first_mutation")
+        if hook is None or state.get("mutation_seen"):
+            return None
+        tool = self._tool_map.get(call["name"])
+        if tool is None or not getattr(tool, "mutating", False):
+            return None
+        try:
+            hook(memory)
+        except Exception as exc:
+            return "Error: before_first_mutation failed: {}".format(exc)
+        state["mutation_seen"] = True
+        return None
+
+    def _finish_tool_result(self, memory, call, result, state):
+        """Count, cap, and answer one tool result on the caller thread."""
+        state["tool_calls"] += 1
+        outcome = self._as_outcome(result)
+        if outcome["is_error"]:
+            state["tool_errors"] = state.get("tool_errors", 0) + 1
+        text, stamp = self._cap_text(memory, call["name"], outcome["text"])
+        metadata = None
+        if stamp is not None:
+            metadata = {"full_result": stamp}
+        outcome["text"] = text
+        self._answer_call(memory, call, text, metadata=metadata, outcome=outcome)
+
+    def _run_tool_batch(self, memory, batch, state):
+        """
+        Run a batch of safe calls and write the answers in request order.
+
+        Workers only execute tools. A batch of one runs on the caller thread.
+        """
+        limit = self._loop_options.get("max_parallel_tools") or 1
+        results = [None] * len(batch)
+
+        def run_one(index):
+            """Execute one call, or skip it if cancel landed first."""
+            call = batch[index]
+            if self._cancel_set():
+                return _ToolErrorText("Error: run cancelled.")
+            return self._execute_tool(
+                call["name"],
+                call["arguments"],
+                context=self._tool_context(call["id"], memory),
+            )
+
+        if len(batch) == 1 or limit == 1:
+            results[0] = run_one(0)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            workers = min(len(batch), limit)
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = []
+                for index in range(len(batch)):
+                    futures.append(pool.submit(run_one, index))
+                for index, future in enumerate(futures):
+                    results[index] = future.result()
+
+        for index, call in enumerate(batch):
+            self._finish_tool_result(memory, call, results[index], state)
+
     def _process_calls(self, memory, calls, decision, state):
         """
         Answer each pending tool call; return a terminal status or ``None``.
 
         ``None`` means every call was answered and the model should run again.
+        With ``max_parallel_tools`` unset, every call stays serial.
         """
-        for idx, call in enumerate(calls):
-            call_id = call.get("id")
-            name = call.get("name", "")
-            arguments = call.get("arguments") or {}
-            if isinstance(call.get("function"), dict):
-                # Wire-format call (hand-built or imported transcript).
-                name = call["function"].get("name", "")
-                raw = call["function"].get("arguments", "")
-                try:
-                    arguments = json.loads(raw) if isinstance(raw, str) and raw.strip() else (raw or {})
-                except ValueError as e:
-                    call = dict(call, arguments_error=str(e))
+        if "max_parallel_tools" in self._loop_options:
+            return self._process_calls_parallel(memory, calls, decision, state)
+        return self._process_calls_serial(memory, calls, decision, state)
 
-            def answer(text):
-                memory.add_msg("tool", text, tool_call_id=call_id, name=name)
-                self._run_checkpoint(memory)
-
-            if call.get("arguments_error"):
-                answer("Error: invalid arguments for '{}': {}".format(name, call["arguments_error"]))
-                continue
-            if name not in self._tool_map or (self.allow is not None and name not in self.allow):
-                answer("Error: tool '{}' is not available.".format(name))
-                continue
-            if self.on_tool_call and self.on_tool_call(name, arguments) is False:
-                state["vetoed"] += 1
-                memory.add_log("Tool call blocked by hook: {}".format(name))
-                answer("Blocked: '{}' was not permitted by the host.".format(name))
-                continue
-
-            mode, spec = self._policy_for(name, arguments)
-            if mode == "deny":
-                state["vetoed"] += 1
-                answer("Denied: policy does not allow '{}'.".format(name))
-                if spec.get("halt"):
-                    self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
-                    return "vetoed"
-                continue
-            if self._needs_approval(mode, spec, arguments):
-                verdict = self._approved(decision, call_id)
-                if verdict is None:
-                    memory.suspend(
-                        "approval_required",
-                        pending={
-                            "call_id": call_id, "name": name, "arguments": arguments,
-                            "remaining": [c.get("id") for c in calls[idx + 1:]],
-                        },
-                    )
-                    return "suspended"
-                if not verdict:
-                    state["vetoed"] += 1
-                    answer("Denied: approver rejected '{}'.".format(name))
-                    continue
-
-            if self._over_budget(state, "max_tool_calls", "tool_calls", extra=0):
-                self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
+    def _process_calls_parallel(self, memory, calls, decision, state):
+        """Run safe calls in batches and keep every other call serial."""
+        batch = []
+        for idx, raw in enumerate(calls):
+            call = self._read_call(raw)
+            if batch and not self._can_join_batch(call):
+                self._run_tool_batch(memory, batch, state)
+                batch = []
+            if self._cancel_set():
+                if batch:
+                    self._run_tool_batch(memory, batch, state)
+                    batch = []
+                self._answer_remaining(memory, calls[idx:], "Error: run cancelled.")
+                return "cancelled"
+            if self._time_exhausted(state):
+                if batch:
+                    self._run_tool_batch(memory, batch, state)
+                    batch = []
+                self._answer_remaining(memory, calls[idx:], "Error: time budget exhausted.")
+                state["budget"] = "max_seconds"
                 return "budget_exhausted"
 
-            result = self._execute_tool(
-                name, arguments,
-                context={"call_id": call_id, "memory": memory, "agent": self},
+            verdict = self._gate_call(memory, call, decision, state, planned=len(batch))
+            action = verdict["action"]
+            if action == "run" and self._can_join_batch(call):
+                batch.append(call)
+                continue
+
+            if batch:
+                self._run_tool_batch(memory, batch, state)
+                batch = []
+            stopped = self._settle_verdict(memory, calls, idx, call, verdict, state)
+            if stopped == "answered":
+                continue
+            if stopped is not None:
+                return stopped
+            stopped = self._run_one_call(memory, call, state)
+            if stopped is not None:
+                continue
+
+        if batch:
+            self._run_tool_batch(memory, batch, state)
+        return None
+
+    def _process_calls_serial(self, memory, calls, decision, state):
+        """Answer calls one at a time, in request order."""
+        for idx, raw in enumerate(calls):
+            if self._cancel_set():
+                self._answer_remaining(memory, calls[idx:], "Error: run cancelled.")
+                return "cancelled"
+            if self._time_exhausted(state):
+                self._answer_remaining(memory, calls[idx:], "Error: time budget exhausted.")
+                state["budget"] = "max_seconds"
+                return "budget_exhausted"
+            call = self._read_call(raw)
+            verdict = self._gate_call(memory, call, decision, state)
+            stopped = self._settle_verdict(memory, calls, idx, call, verdict, state)
+            if stopped == "answered":
+                continue
+            if stopped is not None:
+                return stopped
+            self._run_one_call(memory, call, state)
+        return None
+
+    def _settle_verdict(self, memory, calls, idx, call, verdict, state):
+        """
+        Apply a gate verdict that does not run the tool.
+
+        Returns:
+            ``"answered"`` when the call was answered and the loop should
+            continue, a terminal status when the run must stop, or ``None``
+            when the tool should run.
+        """
+        action = verdict["action"]
+        if action == "run":
+            return None
+        if action == "answer":
+            self._answer_call(
+                memory, call, verdict["text"],
+                outcome={"text": verdict["text"], "is_error": True},
             )
-            state["tool_calls"] += 1
-            text = result if isinstance(result, str) else json.dumps(result, default=str)
-            answer(text)
+            return "answered"
+        if action == "halt":
+            self._answer_call(
+                memory, call, verdict["text"],
+                outcome={"text": verdict["text"], "is_error": True},
+            )
+            self._answer_remaining(memory, calls[idx + 1:], "Error: run halted by policy.")
+            return "vetoed"
+        if action == "suspend":
+            memory.suspend(
+                "approval_required",
+                pending={
+                    "call_id": call["id"],
+                    "name": call["name"],
+                    "arguments": call["arguments"],
+                    "remaining": [item.get("id") for item in calls[idx + 1:]],
+                },
+            )
+            return "suspended"
+        self._answer_remaining(memory, calls[idx:], "Error: tool budget exhausted.")
+        state["budget"] = "max_tool_calls"
+        return "budget_exhausted"
+
+    def _run_one_call(self, memory, call, state):
+        """
+        Run one tool on the caller thread and write its answer.
+
+        Returns:
+            str or None: ``"answered"`` when the snapshot hook refused the
+            call, otherwise ``None``.
+        """
+        snapshot_error = self._run_snapshot(memory, call, state)
+        if snapshot_error is not None:
+            self._answer_call(
+                memory, call, snapshot_error,
+                outcome={"text": snapshot_error, "is_error": True},
+            )
+            return "answered"
+        result = self._execute_tool(
+            call["name"],
+            call["arguments"],
+            context=self._tool_context(call["id"], memory),
+        )
+        self._finish_tool_result(memory, call, result, state)
         return None
 
     def _finish(self, memory, status, state):
         """Record status and outcome on MEMORY and return it."""
         status = status or "error"
+        if "max_seconds" in self.budget:
+            self._elapsed(state)
         outcome = dict(state)
         outcome["status"] = status
         outcome["iterations"] = self.iteration_count
@@ -824,6 +1677,7 @@ class AGENT:
                        desc="Run status for agent: {}".format(self.name))
         memory.set_var("{}_outcome".format(self.name), outcome,
                        desc="Structured outcome for agent: {}".format(self.name))
+        self._observe(memory, "on_stop", status)
         return memory
 
     def __str__(self):
@@ -851,6 +1705,7 @@ def tool_loop(
     name="agent",
     max_iterations=10,
     max_length_retries=None,
+    **options,
 ):
     """
     Run a governed, write-ahead tool loop in one call.
@@ -863,6 +1718,7 @@ def tool_loop(
         max_length_retries (int, optional): Extra attempts after a cut-off
             reply. ``None`` (default) leaves finish reasons unhandled; see
             ``AGENT``.
+        **options: Other ``AGENT`` options, such as ``on_event`` or ``cancel``.
 
     Returns:
         MEMORY: The updated memory; read ``{name}_status`` and ``{name}_outcome``.
@@ -879,5 +1735,6 @@ def tool_loop(
         budget=budget,
         checkpoint=checkpoint,
         protocol="native",
+        **options,
     )
     return agent(memory, decision=decision)

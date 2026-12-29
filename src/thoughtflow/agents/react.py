@@ -168,10 +168,15 @@ Available tools: {tool_list}
         Returns:
             MEMORY: Updated memory with the agent's reasoning and response.
         """
+        if self._loop_options:
+            raise ValueError(
+                "{} need native tool calls".format(self._option_names())
+            )
         self.iteration_count = 0
 
         for _ in range(self.max_iterations):
             self.iteration_count += 1
+            self._deliver_posts(memory)
 
             messages = self._build_messages(memory)
             params = self._build_params()
@@ -214,11 +219,18 @@ Available tools: {tool_list}
                         continue
 
                 result = self._execute_tool(tool_name, arguments)
+                shown, stamp = self._shown_tool_text(memory, tool_name, result)
 
                 # Add the full ReAct trace to memory
                 if hasattr(memory, "add_msg"):
                     memory.add_msg("assistant", raw_response)
-                    memory.add_msg("user", "Observation: {}".format(result))
+                    observation = "Observation: {}".format(shown)
+                    if stamp is None:
+                        memory.add_msg("user", observation)
+                    else:
+                        memory.add_msg(
+                            "user", observation, metadata={"full_result": stamp}
+                        )
         else:
             if hasattr(memory, "add_log"):
                 memory.add_log("ReactAgent reached max iterations.")

@@ -188,6 +188,28 @@ llm = LLM(
 
 `chat()` also works natively on `anthropic` and `gemini`. Details are in [docs/concepts/llm.md](https://github.com/jrolf/thoughtflow/blob/main/docs/concepts/llm.md).
 
+`AGENT(llm=llm, tools=tools)` is the whole agent story until you want something else. These options are off until you pass them.
+
+```python
+agent = AGENT(
+    llm=llm, tools=tools,
+    on_event=show,            # stream tokens as they arrive
+    cancel=stop,              # a threading.Event that ends the run
+    max_result_chars=4000,    # cap a long tool result
+)
+```
+
+| Option | What it turns on | Default |
+|--------|------------------|---------|
+| `params`, `on_event`, `cancel` | Per-call params, streaming, and cancel | Off |
+| `hooks` | Loop hooks, including the finish gate | Off |
+| `budget` keys `max_seconds`, `max_cost`, `warn_at` | Time, cost, and a warning | Off |
+| `max_parallel_tools` | Run tools marked `concurrent_safe` together | Off |
+| `max_result_chars` | Cap tool result text | Off |
+| `agent.post(text)` | Deliver a message before the next model call | Off |
+| `TOOL(..., timeout_s=, max_result_chars=)` | Per-tool timeout and cap | Off |
+| `tool_result(text, is_error=False)` | Structured tool result the loop can count | Off |
+
 ---
 
 ## 🧪 Deterministic by Design: Record & Replay

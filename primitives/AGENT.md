@@ -33,14 +33,39 @@ Tool interactions are stored in memory using "action" (the tool request) and "re
 | name | Identifier for logging and result storage | "agent" |
 | on_tool_call | Callable(tool_name, arguments) called before each execution; return False to block | None |
 | merge_augments | Fold augmenting memory events into user messages for LLM calls only | False |
+| max_result_chars | Default cap on tool result text for tools that set none | None (off) |
+| params | Dict passed to every `llm.chat` call | None (off) |
+| on_event | Callback for stream events; setting it streams the call | None (off) |
+| cancel | `threading.Event` that stops the next step. A reply that already completed is kept. | None (off) |
+| hooks | Dict of loop hooks. See the hooks section below. | None (off) |
+| max_parallel_tools | Run tools marked `concurrent_safe` together, up to this many at a time | None (off) |
 
 ## Native tool calls, governance, and resume
 
 When the llm has `chat()` (`protocol="auto"` or `"native"`), AGENT uses native tool calls and follows a write-ahead contract: the assistant message with its `tool_calls` is written to MEMORY before any tool runs, a `checkpoint(memory)` hook fires after it and after every tool result, every `tool_call_id` is answered (including vetoed, unknown, and budget-skipped calls, which strict providers require), and pending work is derived from the transcript, so a crashed run continues without re-running answered calls. LLMs that only have `call()` keep the original text-JSON loop.
 
-Governance options (native protocol only): `allow=[names]`; `policy={"refund": {"mode": "approve_over", "field": "amount", "limit": 100}}` with modes `allow`, `deny` (add `"halt": True` to end the run), `approve`, and `approve_over`, or a callable `policy(name, arguments)`; `budget={"max_model_calls", "max_tool_calls", "max_tokens"}`. A call that needs approval suspends the run (`memory.suspend`, `{name}_status == "suspended"`). Rehydrate the MEMORY later and call `agent(memory, decision={"approve": True})` (or a list or dict of call ids) to resume; repeating the decision never double-executes a tool.
+Governance options (native protocol only): `allow=[names]`; `policy={"refund": {"mode": "approve_over", "field": "amount", "limit": 100}}` with modes `allow`, `deny` (add `"halt": True` to end the run), `approve`, and `approve_over`, or a callable `policy(name, arguments)`; `budget={"max_model_calls", "max_tool_calls", "max_tokens", "max_seconds", "max_cost", "warn_at"}`. A call that needs approval suspends the run (`memory.suspend`, `{name}_status == "suspended"`). Rehydrate the MEMORY later and call `agent(memory, decision={"approve": True})` (or a list or dict of call ids) to resume; repeating the decision never double-executes a tool.
 
-`{name}_status` ends as `final`, `suspended`, `max_iterations`, `budget_exhausted`, `vetoed`, `length`, `content_filter`, or `error`, and `{name}_outcome` carries counters (`model_calls`, `tool_calls`, `length_hits`, token usage, `vetoed`). `tool_loop(memory, llm, tools, policy=..., budget=..., allow=..., checkpoint=..., decision=...)` is a one-call helper over the same code.
+`{name}_status` ends as `final`, `suspended`, `max_iterations`, `budget_exhausted`, `vetoed`, `length`, `content_filter`, `cancelled`, or `error`, and `{name}_outcome` carries counters (`model_calls`, `tool_calls`, `length_hits`, token usage, `vetoed`). A failed tool adds `tool_errors`. A budget stop adds `budget`, naming the limit. `tool_loop(memory, llm, tools, policy=..., budget=..., allow=..., checkpoint=..., decision=...)` is a one-call helper over the same code. Extra AGENT options can be passed through `tool_loop`.
+
+## Hooks
+
+`AGENT(..., hooks={...})` is off until you pass it. Every hook receives `memory` last.
+
+- `build_messages(memory)` replaces the default message list
+- `before_model(messages, params, memory)` returns `None` or `(messages, params)`
+- `after_model(message, memory)` observes the reply
+- `before_tool(call, memory)` returns `None`, a replacement call, or `False` to skip
+- `after_tool(call, outcome, memory)` observes each answer written for one call
+- `on_finish(text, memory)` returns `None` to accept, or a string to refuse and ask again. If this hook raises, the run ends as `error`.
+- `on_stop(status, memory)` runs after the status is written
+- `before_first_mutation(memory)` runs once before the first tool marked `mutating=True`
+
+A hook that shapes or guards the run fails closed. A hook that only observes is logged if it raises, and the run continues. With `max_parallel_tools`, `before_tool` for a batch runs before any tool in that batch finishes.
+
+## Posts, time, and parallel tools
+
+`agent.post(text)` queues a message. Before each model call, waiting posts are delivered as one user message. `budget` may also set `max_seconds` and `max_cost`. Both must be positive numbers. `max_parallel_tools` runs concurrent-safe tools together only when the tool also sets `concurrent_safe=True`.
 
 ## Usage
 
@@ -76,8 +101,5 @@ memory = agent(memory)
 
 ## Considerations for Future Development
 
-- Streaming support for LLM responses during the loop.
-- Structured output for tool-call parsing (reduce reliance on JSON-in-text).
-- Configurable tool-call format adapters for non-OpenAI providers.
-- Trace/event integration for each iteration and tool execution.
-- Support for parallel tool execution when the LLM requests multiple calls at once.
+- Structured output for tool-call parsing on the text protocol.
+- A tool or a policy question that pauses the run, beyond approval.

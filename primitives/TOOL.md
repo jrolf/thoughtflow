@@ -18,6 +18,12 @@ When called with an arguments dict, TOOL unpacks it as keyword arguments and inv
 
 `TOOL(..., needs_context=True)` makes `fn` receive a `context` keyword argument: AGENT passes `{'call_id', 'memory', 'agent'}`. Context never appears in the schema or in the record/replay signature, and `to_dict()` / `from_dict()` preserve the flag. TOOL supports `to_dict()` and `from_dict()` for serialization; the function itself cannot be serialized, so a function registry is required for reconstruction.
 
+A tool may return a string, a dict, or any other value, as before. It may also return `tool_result(text, is_error=False)`, which the agent sends to the model as `text` and counts when `is_error` is true. A dict without `"type": "tool_result"` is still sent as JSON.
+
+When `timeout_s` is set, the tool stops waiting after that many seconds. A direct call raises `TimeoutError`. The agent answers with the usual `Error executing tool ...` text. Python cannot kill the thread, so the function may still be running. A late success is ignored, and a recorded timeout stays a failed exchange. When `max_result_chars` is set, the agent shortens a longer result. The shown text keeps the head, a cut note, and the tail, so it can be longer than the cap. The full text is stored in MEMORY.
+
+An MCP tool is an ordinary TOOL, so a flag can be set after discovery: `tool.timeout_s = 30`.
+
 `tool.record(memory)` and `tool.replay(memory, on_miss='raise')` (`ReplayTOOL`, plus `TOOL.replay_all(tools, memory)`) mirror `LLM` and `EMBED` record/replay: each tool invocation is deep-copied and recorded as a `kind='tool'` exchange in `MEMORY` (automatically compressing payloads above `memory.object_threshold` into `memory.objects`), allowing offline tests to replay stateful tool outputs without touching external systems or mutating cached replay state. Pass `on_miss='live'` for time-travel splice debugging where recorded prefix calls replay offline and diverged calls fall through to the live tool.
 
 ## Inputs & Configuration
@@ -28,6 +34,10 @@ When called with an arguments dict, TOOL unpacks it as keyword arguments and inv
 | description | Human-readable explanation of what the tool does. Helps the LLM decide when to use it. |
 | parameters | JSON Schema dict. Can be a full `{"type": "object", "properties": {...}}` or a flat dict of property definitions (auto-wrapped). |
 | fn | Callable to execute. Receives keyword arguments matching the parameter names. |
+| concurrent_safe | True when the tool may run beside other safe tools. Used only when the agent also sets `max_parallel_tools`. Default False. |
+| mutating | True when the tool can change state. Default False. |
+| timeout_s | Seconds the tool waits. Default None, which waits with no limit. |
+| max_result_chars | Cap the agent applies to the result text. Default None, which leaves the result unchanged. |
 
 ## Usage
 
@@ -73,5 +83,5 @@ TOOL is the schema layer for LLM tool use. AGENT consumes TOOL instances, format
 ## Considerations for Future Development
 
 - Add adapter methods for provider-specific schema formats (Anthropic, Gemini) if they diverge from OpenAI.
-- Consider structured error handling (e.g., tool-specific error types) for richer agent loop behavior.
+- A tool that pauses the run to ask the person a question.
 - Document function registry patterns for `from_dict()` in multi-process or distributed settings.

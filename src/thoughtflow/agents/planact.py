@@ -86,6 +86,8 @@ class PlanActAgent(AGENT):
         begin with the word ``"Error"`` (e.g. ``"Error handling in Python..."``).
         """
         if isinstance(result, dict):
+            if result.get("type") == "tool_result" and result.get("is_error"):
+                return True
             if result.get("success") is False:
                 return True
             if result.get("error"):
@@ -117,6 +119,10 @@ class PlanActAgent(AGENT):
         Returns:
             MEMORY: Updated memory with execution results.
         """
+        if self._loop_options:
+            raise ValueError(
+                "{} need native tool calls".format(self._option_names())
+            )
         self.execution_log = []
 
         task = self._extract_task(memory)
@@ -168,20 +174,24 @@ class PlanActAgent(AGENT):
                         context={"memory": memory, "agent": self},
                     )
                     success = not self._is_tool_failure(result)
+                    shown, stamp = self._shown_tool_text(memory, tool_name, result)
 
                     self.execution_log.append({
                         "step": step_desc,
                         "tool": tool_name,
                         "args": tool_args,
-                        "result": str(result),
+                        "result": shown,
                         "success": success,
                     })
 
                     if hasattr(memory, "add_msg"):
-                        memory.add_msg(
-                            "assistant",
-                            "Step: {}\nResult: {}".format(step_desc, result),
-                        )
+                        step_text = "Step: {}\nResult: {}".format(step_desc, shown)
+                        if stamp is None:
+                            memory.add_msg("assistant", step_text)
+                        else:
+                            memory.add_msg(
+                                "assistant", step_text, metadata={"full_result": stamp}
+                            )
 
                     if not success and self.replan_on_failure and replans_used < self.max_replans:
                         replans_used += 1

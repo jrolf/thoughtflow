@@ -7,7 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+Every new feature is off by default, and a plain `AGENT` behaves as in 0.3.4.
+
+### Added
+- Golden tests pin the default `AGENT` and `TOOL` behavior, and `make check-legacy` also runs the v0.3.4 unit tests.
+- `TOOL` accepts `concurrent_safe`, `mutating`, `timeout_s`, and `max_result_chars`. All are off by default. The tool itself honors `timeout_s`. A timed-out recorded tool records the timeout, and a late success is ignored (issue #113).
+- `tool_result(text, is_error=False)` returns a structured tool result. A plain dict is still sent as JSON (issue #107).
+- `AGENT(max_result_chars=...)` caps tool result text and stores the full text in MEMORY. The shown text keeps the head, a cut note, and the tail (issue #108).
+- When a tool runs and fails, `{name}_outcome` gains `tool_errors`. A clean run does not get that key.
+- `AGENT` accepts `params`, `on_event`, and `cancel`. All are off by default. `cancel` stops the next step with status `cancelled`. A reply that already completed is kept (issue #101).
+- `AGENT(hooks=...)` adds loop hooks, including `on_finish`. Off by default. A broken `on_finish` hook ends the run as `error` (issues #102, #128). A closing thought and a decide event are hook recipes (issues #72, #74).
+- `budget` accepts `max_seconds`, `max_cost`, and `warn_at`. `max_seconds` and `max_cost` must be positive numbers. A budget stop names the limit in `{name}_outcome["budget"]` (issue #104).
+- `agent.post(text)` delivers a message before the next model call (issue #105).
+- `AGENT(max_parallel_tools=...)` runs tools marked `concurrent_safe` together. Both choices are required (issues #106, #71).
+- `hooks={"before_first_mutation": ...}` runs once before the first mutating tool.
+
 ### Changed
+- The native `AGENT` loop reads, gates, and answers each tool call in separate steps. The transcript and the answers are unchanged.
 - Merged the finish-reason work from @uhhgxg in #143. The native loop keeps the 0.3.4 contract: finish-reason handling stays off unless `max_length_retries` is set (issue #103).
 
 ## [0.3.4] - 2026-12-28
