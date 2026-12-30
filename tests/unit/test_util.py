@@ -75,7 +75,7 @@ class TestEventStamp:
         EventStamp.stamp() must return exactly 16 characters.
         
         This fixed length ensures consistent storage and indexing.
-        The format is: 8 chars time + 5 chars doc hash + 3 chars random.
+        The format is: 8 chars time + 3 chars sequence + 5 chars doc/random code.
         
         Remove this test if: We change the stamp format (breaking change).
         """
@@ -114,12 +114,27 @@ class TestEventStamp:
         # Stamps should already be in sorted order (chronological)
         assert stamps == sorted(stamps)
 
+    def test_10000_stamps_in_one_tick_sort_in_creation_order(self, monkeypatch):
+        """A burst within one encoded time tick must retain creation order."""
+        tick = int(time.time() * 10000)
+        time_code = EventStamp.base62_encode(tick, 8)
+        monkeypatch.setattr(EventStamp, "encode_time", lambda: time_code)
+        monkeypatch.setattr(EventStamp, "_last_stamp_tick", tick - 1)
+        monkeypatch.setattr(EventStamp, "_stamp_sequence", -1)
+
+        stamps = [EventStamp.stamp({"event": number}) for number in range(10000)]
+
+        assert stamps == sorted(stamps)
+        assert len(stamps) == len(set(stamps))
+        assert all(len(stamp) == 16 for stamp in stamps)
+        assert EventStamp.decode_time(stamps[-1]) == pytest.approx(tick / 10000)
+
     def test_concurrent_stamps_are_unique(self):
         """
         Multiple stamps generated rapidly must all be unique.
         
-        The random component (3 chars) prevents collisions even when
-        stamps are generated at the same millisecond.
+        The per-tick sequence prevents collisions within one process, while
+        the random code keeps independently generated stamps distinct.
         
         Remove this test if: We implement a different uniqueness strategy.
         """

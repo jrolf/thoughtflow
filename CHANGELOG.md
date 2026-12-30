@@ -26,6 +26,9 @@ Every new feature is off by default, and a plain `AGENT` behaves as in 0.3.4.
 - The native `AGENT` loop reads, gates, and answers each tool call in separate steps. The transcript and the answers are unchanged.
 - Merged the finish-reason work from @uhhgxg in #143. The native loop keeps the 0.3.4 contract: finish-reason handling stays off unless `max_length_retries` is set (issue #103).
 
+### Fixed
+- `EventStamp` stamps created by one process now sort in creation order when thousands share a 100-microsecond tick, while retaining 16 characters and the existing `decode_time` format (issue #123).
+
 ## [0.3.4] - 2026-12-28
 
 The provider and request layer. Every new feature is off by default, and two default changes made in 0.3.3 are reversed, so code written for 0.3.2 or 0.3.3 keeps working.
