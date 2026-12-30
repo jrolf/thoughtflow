@@ -2,6 +2,8 @@
 
 MEMORY is the event-sourced state container at the center of ThoughtFlow. Messages, variables, logs, reflections, and recorded model exchanges are all events in one ordered, replayable log. Every primitive reads from it and writes to it — the universal contract is `memory = primitive(memory)`.
 
+Each event stamp carries a 100-microsecond time code and a per-process sequence. Sorting stamps preserves creation order for events produced by one process inside the same time tick.
+
 ---
 
 ## Events, Not Mutations

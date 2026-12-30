@@ -4,7 +4,7 @@
 
 ## Philosophy
 
-All state in ThoughtFlow lives in MEMORY. Messages, variables, logs, reflections — every change is stored as an event with a sortable stamp. This design solves several problems at once: you get a full audit trail of what happened, you can reconstruct state from events for cloud sync or replay, and you have a single place to look when debugging agent behavior. MEMORY is the brain of the framework; primitives that need to read or write state do so through MEMORY.
+All state in ThoughtFlow lives in MEMORY. Messages, variables, logs, reflections — every change is stored as an event with a sortable stamp. Stamps created by one process sort in creation order even when many events share the same 100-microsecond time tick. This design solves several problems at once: you get a full audit trail of what happened, you can reconstruct state from events for cloud sync or replay, and you have a single place to look when debugging agent behavior. MEMORY is the brain of the framework; primitives that need to read or write state do so through MEMORY.
 
 The event-sourced architecture means you never overwrite history. When a variable is set, the new value is appended to its history. When a message is added, it joins the event stream. Deletions are tombstones, not removals — you can still see that a variable existed and when it was deleted. This makes MEMORY suitable for compliance, debugging, and multi-agent coordination where you need to reason about what happened and when.
 

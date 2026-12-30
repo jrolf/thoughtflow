@@ -18,6 +18,7 @@ from typing import Mapping, Any, Iterable, Optional, Tuple, Union
 import hashlib
 from random import randint
 from functools import reduce
+from threading import Lock
 
 from zoneinfo import ZoneInfo
 
@@ -34,8 +35,8 @@ class EventStamp:
     """
     Generates and decodes deterministic event stamps using Base62 encoding.
     
-    Event stamps combine encoded time, document hash, and random components
-    into a compact 16-character identifier.
+    Event stamps combine encoded time, a per-process sequence, and a
+    document/random code into a compact 16-character identifier.
     
     Usage:
         EventStamp.stamp()           # Generate a new stamp
@@ -44,6 +45,9 @@ class EventStamp:
     """
     
     CHARSET = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+    _stamp_lock = Lock()
+    _last_stamp_tick = None
+    _stamp_sequence = -1
     
     def sha256_hash(input_string):
         """Generate a SHA-256 hash and return it as an integer."""
@@ -104,17 +108,34 @@ class EventStamp:
         """
         Generate an event stamp.
         
-        Combines encoded time, document hash, and random component
-        into a 16-character identifier.
+        The sequence keeps stamps issued by one process in creation order
+        when their encoded times fall in the same 100-microsecond tick.
+        The document/random code keeps independently generated stamps
+        unlikely to collide.
         """
         time_code = EventStamp.encode_time()
+        time_tick = EventStamp.decode_num(time_code)
+        with EventStamp._stamp_lock:
+            if EventStamp._last_stamp_tick is not None and time_tick <= EventStamp._last_stamp_tick:
+                time_tick = EventStamp._last_stamp_tick
+                sequence = EventStamp._stamp_sequence + 1
+            else:
+                sequence = 0
+            if sequence >= len(EventStamp.CHARSET) ** 3:
+                time_tick += 1
+                sequence = 0
+            EventStamp._last_stamp_tick = time_tick
+            EventStamp._stamp_sequence = sequence
+            time_code = EventStamp.base62_encode(time_tick, 8)
+            sequence_code = EventStamp.base62_encode(sequence, 3)
+
         rando_code = EventStamp.encode_rando()
         if len(str(doc)) > 2:
-            doc_code = EventStamp.encode_doc(doc)
+            doc_seed = "{}:{}".format(doc, rando_code)
         else:
-            arb = time_code + rando_code
-            doc_code = EventStamp.encode_doc(arb)
-        return (time_code + doc_code + rando_code)[:16]
+            doc_seed = "{}:{}".format(time_code, rando_code)
+        doc_code = EventStamp.encode_doc(doc_seed)
+        return time_code + sequence_code + doc_code
     
     def decode_time(stamp, charset=None):
         """Decode the time component from an event stamp."""

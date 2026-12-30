@@ -18,7 +18,7 @@ import json
 import pytest
 
 from thoughtflow import MEMORY
-from thoughtflow._util import VAR_DELETED
+from thoughtflow._util import EventStamp, VAR_DELETED
 
 
 # ============================================================================
@@ -2105,6 +2105,33 @@ class TestMemoryDictExport:
         memory = self._sample()
         restored = MEMORY.from_json(memory.to_dict())
         assert restored.get_var('keep') == 'yes'
+
+    def test_from_json_loads_legacy_event_stamps(self):
+        memory = MEMORY()
+        memory.add_msg('user', 'saved before the stamp sequence change')
+        data = memory.to_dict()
+        current_stamp = next(iter(data['events']))
+        legacy_stamp = (
+            EventStamp.encode_time()
+            + EventStamp.encode_doc({'legacy': True})
+            + EventStamp.encode_rando()
+        )[:16]
+        event = data['events'].pop(current_stamp)
+        event['stamp'] = legacy_stamp
+        data['events'][legacy_stamp] = event
+        for index_name in ('idx_msgs', 'idx_all'):
+            for pair in data[index_name]:
+                if pair[-1] == current_stamp:
+                    pair[-1] = legacy_stamp
+
+        restored = MEMORY.from_json(data)
+
+        assert restored.get_msgs()[0]['content'] == 'saved before the stamp sequence change'
+        assert legacy_stamp in restored.events
+        assert len(legacy_stamp) == 16
+        assert EventStamp.decode_time(legacy_stamp) == pytest.approx(
+            EventStamp.decode_time(current_stamp), abs=1
+        )
 
     def test_to_json_file_output_is_unchanged(self, tmp_path):
         memory = self._sample()
